@@ -1,0 +1,43 @@
+{
+  "remoteNoteAudioPeak": {
+    "before": 0,
+    "during": 0.13445276021957397
+  },
+  "noteDelayMs": {
+    "n": 31,
+    "min": 1.7001953125,
+    "median": 3.5,
+    "max": 25.449951171875
+  },
+  "padEditVisibleWithinMs": 86,
+  "playheadGapMs": {
+    "median": 1,
+    "max": 21,
+    "steps": 24
+  },
+  "playheadGapAfterTempoMs": {
+    "median": 13,
+    "max": 31,
+    "steps": 28
+  },
+  "lateJoinerPlayheadGapMs": {
+    "median": 9,
+    "max": 71,
+    "steps": 28
+  },
+  "afterReconnectPlayheadGapMs": {
+    "median": 8,
+    "max": 24,
+    "steps": 28
+  },
+  "driftSecondsVsRoomClock": {
+    "nina": -0.008893623547664858,
+    "miles": 0.0018142903645923525,
+    "ella": -0.00648616536458108
+  },
+  "videos": {
+    "Nina": "/Users/ericxiao/Documents/lick-of-the-day/.claude/worktrees/jovial-aryabhata-ead474/qa/artifacts/jam/video/page@ddd765530eee712ce92365d534ad1ba2.webm",
+    "Miles": "/Users/ericxiao/Documents/lick-of-the-day/.claude/worktrees/jovial-aryabhata-ead474/qa/artifacts/jam/video/page@43fcd055481e2287cb3c43c1fe16eeb1.webm",
+    "Ella": "/Users/ericxiao/Documents/lick-of-the-day/.claude/worktrees/jovial-aryabhata-ead474/qa/artifacts/jam/video/page@b02928e53fdf074550609ce10bda8256.webm"
+  }
+}
