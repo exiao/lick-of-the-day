@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, useCallback } from "react";
+import { memo, useEffect, useRef, useState, useCallback, type CSSProperties } from "react";
 import { isBlackKey, midiToNote } from "../utils/music";
 import { keyToMidi, midiToKeyLabel } from "../utils/keyboard-map";
 
@@ -15,6 +15,8 @@ interface PianoProps {
   targetMidi?: number | null;
   /** Practice: brief hit/miss flash on a key. `id` retriggers repeated flashes. */
   flash?: { midi: number; kind: "hit" | "miss"; id: number } | null;
+  /** Jam room: keys other players are holding, midi -> that player's colour. */
+  remoteKeys?: Record<number, string>;
 }
 
 export const Piano = memo(function Piano({
@@ -26,6 +28,7 @@ export const Piano = memo(function Piano({
   chordTones,
   targetMidi,
   flash,
+  remoteKeys,
 }: PianoProps) {
   const [down, setDown] = useState<Set<number>>(new Set());
   const [octaveShift, setOctaveShift] = useState(0);
@@ -151,8 +154,11 @@ export const Piano = memo(function Piano({
     "data-playing": highlightedMidi === midi,
     "data-target": targetMidi === midi,
     "data-flash": visibleFlash?.midi === midi ? visibleFlash.kind : undefined,
+    "data-remote": remoteKeys?.[midi] ? true : undefined,
     "aria-label": midiToNote(midi),
   });
+
+  const peerColor = (midi: number) => (remoteKeys?.[midi] ? ({ "--peer": remoteKeys[midi] } as CSSProperties) : undefined);
 
   const octaveLabel = `C${Math.floor(anchorC / 12) - 1}`;
 
@@ -204,7 +210,7 @@ export const Piano = memo(function Piano({
               <div
                 key={midi}
                 className="key key-white"
-                style={{ left: `calc(${i * whiteW}% + 1.5px)`, width: `calc(${whiteW}% - 3px)` }}
+                style={{ left: `calc(${i * whiteW}% + 1.5px)`, width: `calc(${whiteW}% - 3px)`, ...peerColor(midi) }}
                 {...keyProps(midi)}
               >
                 {tones.has(midi % 12) && <span className="key-tone" aria-hidden="true" />}
@@ -222,7 +228,7 @@ export const Piano = memo(function Piano({
               <div
                 key={midi}
                 className="key key-black"
-                style={{ left: `${(whiteIndex + 0.68) * whiteW}%`, width: `${0.64 * whiteW}%` }}
+                style={{ left: `${(whiteIndex + 0.68) * whiteW}%`, width: `${0.64 * whiteW}%`, ...peerColor(midi) }}
                 {...keyProps(midi)}
               >
                 {tones.has(midi % 12) && <span className="key-tone" aria-hidden="true" />}

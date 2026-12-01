@@ -24,3 +24,12 @@ class_name = "LickCoordinator"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["LickCoordinator"]
+
+# Multiplayer jam rooms: one Durable Object per room, WebSocket hibernation.
+[[durable_objects.bindings]]
+name = "JAM_ROOM"
+class_name = "JamRoom"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["JamRoom"]

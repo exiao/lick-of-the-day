@@ -11,3 +11,8 @@ preview_id = "85b392ff625044c79b163a44d73d4fdf"
 name = "LICK_COORDINATOR"
 class_name = "LickCoordinator"
 script_name = "lick-of-the-day-cron"
+
+[[durable_objects.bindings]]
+name = "JAM_ROOM"
+class_name = "JamRoom"
+script_name = "lick-of-the-day-cron"

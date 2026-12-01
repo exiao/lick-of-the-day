@@ -1,4 +1,4 @@
-import { memo, useSyncExternalStore, type KeyboardEvent } from "react";
+import { memo, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from "react";
 import type { Chord } from "../types/lick";
 import type { StepStore } from "../hooks/usePlayback";
 import { noteAtStep, type Grid } from "../sequencer/grid";
@@ -14,6 +14,8 @@ interface SequencerProps {
   /** Step of the practice target (practice mode), if any. */
   target: number | null;
   steps: StepStore;
+  /** Jam room: pads other players have selected, step -> who. */
+  peerPads?: Record<number, { name: string; color: string }>;
   onPad: (step: number) => void;
   onNudge: (step: number, semitones: number) => void;
   onClear: (step: number) => void;
@@ -30,7 +32,7 @@ const pretty = (pitch: string) => {
 // the pads a note sustains through show its tail. Edits go through the grid
 // model, which rewrites the notes and the notation together.
 export const Sequencer = memo(function Sequencer({
-  grid, chords, beatsPerBar, armed, editable, edited, target, steps, onPad, onNudge, onClear, onRevert,
+  grid, chords, beatsPerBar, armed, editable, edited, target, steps, peerPads, onPad, onNudge, onClear, onRevert,
 }: SequencerProps) {
   const now = useSyncExternalStore(steps.subscribe, steps.get);
 
@@ -101,6 +103,7 @@ export const Sequencer = memo(function Sequencer({
                   const tail = hit && !hit.isOnset;
                   const chord = chordAt.get(step);
                   const label = isOnset ? pretty(hit!.note.pitch) : null;
+                  const peer = peerPads?.[step];
                   const pos = `bar ${bar + 1} beat ${beat + 1}${i ? ` ${["", "e", "and", "a"][i]}` : ""}`;
                   return (
                     <div key={step} className="seq-cell">
@@ -114,6 +117,9 @@ export const Sequencer = memo(function Sequencer({
                         data-now={now === step || undefined}
                         data-armed={armed === step && isOnset ? true : undefined}
                         data-target={target === step || undefined}
+                        data-peer={peer ? true : undefined}
+                        style={peer ? ({ "--peer": peer.color } as CSSProperties) : undefined}
+                        title={peer ? `${peer.name} is here` : undefined}
                         data-accent={isOnset && (hit!.note.velocity ?? 0.7) >= 0.85 ? true : undefined}
                         data-ghost={isOnset && (hit!.note.articulation === "ghost" || (hit!.note.velocity ?? 0.7) <= 0.4) ? true : undefined}
                         disabled={!editable}

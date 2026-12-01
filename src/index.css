@@ -328,3 +328,68 @@ body {
   .seq-pad, .seq-led { transition: none; }
   .seq-pad[data-target]::before { animation: none; }
 }
+
+/* Jam room ------------------------------------------------------------
+   Every other player has one colour (--peer): their avatar, their pointer,
+   the keys they hold and the pad they have selected. */
+.jam-status { display: inline-flex; align-items: center; gap: .45rem; white-space: nowrap; }
+.jam-status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-faint); }
+.jam-status[data-status="open"] .jam-status-dot { background: #1f9d73; box-shadow: 0 0 7px rgba(31,157,115,.7); }
+.jam-status[data-status="connecting"] .jam-status-dot,
+.jam-status[data-status="reconnecting"] .jam-status-dot { background: var(--brass); animation: jam-blink 1s steps(2) infinite; }
+.jam-status[data-status="full"] .jam-status-dot { background: var(--miss); }
+@keyframes jam-blink { 50% { opacity: .25; } }
+
+.jam-chip {
+  display: inline-flex; align-items: center; gap: .4rem;
+  padding: 3px 10px 3px 3px; border-radius: 999px;
+  background: var(--plate); box-shadow: var(--raise-sm);
+}
+.jam-avatar {
+  display: inline-grid; place-items: center;
+  width: 26px; height: 26px; border-radius: 50%;
+  color: #fff; font: 700 .78rem/1 var(--font-panel);
+  transition: box-shadow .25s, transform .12s var(--ease);
+}
+.jam-avatar[data-active] { transform: scale(1.12); box-shadow: 0 0 0 3px var(--plate), 0 0 0 5px currentColor, 0 0 12px rgba(0,0,0,.25); transition: none; }
+.jam-name {
+  border: 0; background: transparent; color: var(--ink); min-width: 0;
+  font: 600 .875rem/1.2 var(--font-panel); padding: 2px 0; border-bottom: 1px dashed var(--plate-lo); outline: none;
+}
+.jam-name:focus { border-bottom-color: var(--cobalt); }
+
+.jam-gate {
+  position: fixed; inset: 0; z-index: 50;
+  display: grid; place-items: center; padding: 1rem;
+  background: rgba(214, 220, 210, .72);
+  backdrop-filter: blur(6px);
+}
+
+.jam-cursors { position: absolute; inset: 0; margin: 0 !important; pointer-events: none; overflow: hidden; border-radius: inherit; z-index: 20; }
+.jam-cursor { position: absolute; transition: left .09s linear, top .09s linear; filter: drop-shadow(0 2px 3px rgba(0,0,0,.25)); }
+.jam-cursor-name {
+  position: absolute; left: 14px; top: 16px;
+  padding: 2px 7px; border-radius: 8px;
+  color: #fff; font: 700 .7rem/1.3 var(--font-panel); white-space: nowrap;
+}
+
+/* A key another player is holding: pressed, tinted and lit in their colour. */
+.key[data-remote].key-white {
+  transform: translateY(3px);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--peer) 18%, #fff) 0%, color-mix(in srgb, var(--peer) 42%, #fff) 100%);
+  box-shadow: 0 2px 0 -1px #c3cabe, 0 2px 4px rgba(80, 92, 80, .25), inset 0 -5px 0 var(--peer);
+}
+.key[data-remote].key-black {
+  transform: translateY(2px);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--peer) 55%, #1e2328) 0%, var(--peer) 100%);
+}
+.key[data-remote] .key-dot { background: var(--peer); box-shadow: 0 0 10px var(--peer); opacity: 1; transition: opacity .02s; }
+
+/* The pad another player has selected. */
+.seq-pad[data-peer] { outline: 2px solid var(--peer); outline-offset: 2px; }
+.seq-pad[data-peer][data-armed] { outline-style: double; outline-width: 4px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .jam-cursor, .jam-avatar { transition: none; }
+  .jam-status-dot { animation: none !important; }
+}
