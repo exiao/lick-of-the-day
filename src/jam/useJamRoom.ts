@@ -49,7 +49,9 @@ export interface JamRoom {
   /** The room's clock (ms), from this browser's clock plus the measured offset. */
   serverNow: () => number;
   /** Change shared state: applied here at once, then ordered by the room for everyone. */
-  set: (patch: JamPatch) => void;
+  set: (patch: JamPatch, forLick?: string) => void;
+  /** Give an empty room its first state; ignored if someone else got there first. */
+  seed: (patch: JamPatch) => void;
   sendNote: (on: boolean, pitch: string) => void;
   /** Pointer position (0-1 of the instrument panel; negative hides it). */
   sendCursor: (x: number, y: number) => void;
@@ -198,7 +200,7 @@ export function useJamRoom(
               delete patch.startAt;
               delete patch.playing;
               commit({ ...mine, playing: false });
-              socket.send(JSON.stringify({ t: "set", seq: ++seqRef.current, patch } satisfies ClientMessage));
+              socket.send(JSON.stringify({ t: "set", seq: ++seqRef.current, seed: true, patch } satisfies ClientMessage));
             } else {
               commit(msg.state);
             }
@@ -255,6 +257,10 @@ export function useJamRoom(
             });
             break;
           }
+          case "sync":
+            pendingRef.current = {};
+            commit(msg.state);
+            break;
           case "state": {
             const current = sharedRef.current;
             if (!current) break;
@@ -303,13 +309,15 @@ export function useJamRoom(
     };
   }, [roomId, cursors, noteDelays]);
 
-  const set = useCallback((raw: JamPatch) => {
+  const write = useCallback((raw: JamPatch, seed: boolean, forLick?: string) => {
     const current = sharedRef.current;
     // The room applies the same cleaning, so what shows here is what everyone gets.
     const patch = cleanPatch(raw);
     if (!current || Object.keys(patch).length === 0) return;
     const seq = ++seqRef.current;
-    if (!send({ t: "set", seq, patch })) return;
+    // `forLick`: the lick the caller made this change against (an edit to the grid on screen).
+    const lick = patch.lick ? undefined : forLick ?? (typeof current.lick?.id === "string" ? current.lick.id : undefined);
+    if (!send(seed ? { t: "set", seq, seed, patch } : { t: "set", seq, lick, patch })) return;
     const at = performance.now();
     for (const key of Object.keys(patch) as (keyof JamShared)[]) pendingRef.current[key] = { seq, at };
     // Show it now. Only a start waits for the room, which picks the shared downbeat.
@@ -321,6 +329,8 @@ export function useJamRoom(
     sharedRef.current = next;
     setShared(next);
   }, [send, serverNow]);
+  const set = useCallback((patch: JamPatch, forLick?: string) => write(patch, false, forLick), [write]);
+  const seed = useCallback((patch: JamPatch) => write(patch, true), [write]);
 
   const sendNote = useCallback((on: boolean, pitch: string) => {
     send({ t: "note", on, pitch, at: serverNow() });
@@ -351,5 +361,5 @@ export function useJamRoom(
     send({ t: "name", name: next });
   }, [send]);
 
-  return { status, self, peers, shared, pingMs, serverNow, set, sendNote, sendCursor, sendStep, rename, held, steps, cursors, noteDelays };
+  return { status, self, peers, shared, pingMs, serverNow, set, seed, sendNote, sendCursor, sendStep, rename, held, steps, cursors, noteDelays };
 }

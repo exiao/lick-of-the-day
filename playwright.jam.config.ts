@@ -24,7 +24,9 @@ export default defineConfig({
       url: 'http://127.0.0.1:4184',
       reuseExistingServer: false,
       timeout: 240_000,
-      env: { LICK_API_ORIGIN: 'http://127.0.0.1:4319' },
+      // JAM_ORIGIN=http://127.0.0.1:8787 runs the same cases against the real
+      // Durable Object under `wrangler dev` instead of the in-process room server.
+      env: { LICK_API_ORIGIN: 'http://127.0.0.1:4319', JAM_ORIGIN: process.env.JAM_ORIGIN ?? '' },
     },
   ],
 });

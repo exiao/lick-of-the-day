@@ -63,6 +63,40 @@ Start the local preview before the live check (`npm run build`, then
 screenshots, videos, and traces are kept in `qa/artifacts/`; see
 `qa/feature-map.md` for covered paths and gaps.
 
+## Jam rooms (multiplayer)
+
+"Jam together" opens a room at `/?room=<id>`; the address bar is the invite link.
+Everyone in a room shares the lick, sequencer edits, band settings (tempo, swing,
+groove, drums, bass, comp) and the transport, and sees each other's pointer, held
+piano keys and selected pad in that player's colour. Rooms are anonymous, hold up
+to 8 players, and keep nothing once the last player leaves.
+
+Rooms sync events and a clock, never audio: each browser plays its own
+instruments. Play starts on a downbeat 400 ms ahead on the room's clock, late
+joiners seek to the loop's current position, and each client re-seeks if it
+drifts more than 30 ms. A key someone else plays arrives one network hop late,
+so playing tight unison live across the internet is not the goal; the band and
+the sequencer are in time for everyone.
+
+- `functions/_shared/jam.ts`: the wire protocol and the pure room logic, shared by
+  the server, the dev server and the client.
+- `workers/daily-lick-cron/jam-room.ts`: the `JamRoom` Durable Object (one per
+  room, WebSocket hibernation). Pages reaches it through the `JAM_ROOM` binding
+  from `functions/api/room/[id].ts`.
+- `dev/jam-server.ts`: the same logic in memory, served by `npm run dev` and
+  `npm run preview`, so two local windows can share a room with no extra process.
+  Set `JAM_ORIGIN` (for example `http://127.0.0.1:8787` with `wrangler dev` in
+  `workers/daily-lick-cron`) to use the real Durable Object instead.
+
+```bash
+npm run dev          # then open http://localhost:5173/?room=demo in two windows
+npm run qa:jam       # three browsers in one room: notes, edits, transport, late join, reconnect
+```
+
+Deploying adds the `JamRoom` class through migration `v2` in the cron worker's
+`wrangler.toml`; the worker must deploy before Pages (the deploy script already
+does this).
+
 ## Deployment
 
 ### Cloudflare Pages (primary)

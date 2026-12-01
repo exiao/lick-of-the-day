@@ -90,13 +90,35 @@ describe("jam room messages", () => {
     expect(renamed.toAll).toEqual({ t: "peer", peer: { ...peer, name: "Ella" } });
   });
 
+  it("refuses an edit made against a lick the room has left, and tells the sender what is true", () => {
+    const other = { ...SOUL_LICKS[1].lick } as unknown as Record<string, unknown>;
+    const state: JamShared = { ...emptyShared(), lick: other };
+    const notes = [{ pitch: "C4", duration: "4n" }];
+    // Nina edited `lick`, but someone switched the room to `other` first.
+    expect(send(state, { t: "set", seq: 4, lick: lick.id, patch: { notes } })).toEqual({ toSender: { t: "sync", state } });
+    expect(send(state, { t: "set", seq: 5, lick: other.id, patch: { notes } }).state?.notes).toEqual(notes);
+    // Switching the lick itself is never stale.
+    expect(send(state, { t: "set", seq: 6, lick: "anything", patch: { lick } }).state?.lick).toEqual(lick);
+  });
+
+  it("a seed only fills an empty room", () => {
+    const seeded = send(emptyShared(), { t: "set", seq: 1, seed: true, patch: { lick, tempo: 70 } });
+    expect(seeded.state).toMatchObject({ lick, tempo: 70 });
+    const late = send(seeded.state!, { t: "set", seq: 1, seed: true, patch: { lick: SOUL_LICKS[1].lick, tempo: 200 } });
+    expect(late).toEqual({ toSender: { t: "sync", state: seeded.state } });
+  });
+
+  it("answers a change it cannot use with the current state", () => {
+    const state = emptyShared();
+    expect(send(state, { t: "set", seq: 1, patch: { tempo: "fast" } })).toEqual({ toSender: { t: "sync", state } });
+  });
+
   it("ignores junk, unknown types, bad notes and oversized messages", () => {
     const state = emptyShared();
     expect(handleMessage(state, peer, "not json", 0)).toEqual({});
     expect(handleMessage(state, peer, "null", 0)).toEqual({});
     expect(send(state, { t: "admin" })).toEqual({});
     expect(send(state, { t: "note", on: true, pitch: "rest" })).toEqual({});
-    expect(send(state, { t: "set", seq: 1, patch: { tempo: "fast" } })).toEqual({});
     expect(handleMessage(state, peer, JSON.stringify({ t: "name", name: "x".repeat(MAX_MESSAGE_BYTES) }), 0)).toEqual({});
   });
 });

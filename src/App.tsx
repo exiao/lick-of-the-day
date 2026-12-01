@@ -63,10 +63,17 @@ function App() {
   const remoteNote = useRef<(peerId: string, on: boolean, pitch: string) => void>(noop);
   const onRemoteNote = useCallback((peerId: string, on: boolean, pitch: string) => remoteNote.current(peerId, on, pitch), []);
   const jam = useJamRoom(roomId, playerName, onRemoteNote);
-  const { set: jamSet, sendNote, sendCursor, sendStep, rename: jamRename, serverNow } = jam;
+  const { set: jamSet, seed: jamSeed, sendNote, sendCursor, sendStep, rename: jamRename, serverNow } = jam;
   const shared = jam.shared;
+  const roomLick = shared?.lick ?? null;
+  // Same lick means same content, not just the same id: a daily lick can be
+  // regenerated under its date.
+  const sameLick = useMemo(
+    () => roomLick !== null && roomLick.id === sourceLick.id && JSON.stringify(roomLick) === JSON.stringify(sourceLick),
+    [roomLick, sourceLick],
+  );
   /** The room has welcomed us and this browser is showing the room's lick. */
-  const roomSynced = shared !== null && shared.lick?.id === sourceLick.id;
+  const roomSynced = shared !== null && sameLick;
 
   // Warm the Tone.js chunk on the user's first interaction anywhere on the
   // page, so it's cached by the time they hit Play / a piano key. Kept out of
@@ -160,22 +167,24 @@ function App() {
 
   // The room's lick is the lick, unless this player just picked another one
   // (then the room follows them). The first player in gives the room its lick.
-  const lickIntent = useRef(false);
+  // The id of the lick this player was on when they asked for another one.
+  const lickIntent = useRef<string | null>(null);
   const welcomed = shared !== null;
-  const roomLick = shared?.lick ?? null;
   const syncLick = useEffectEvent(() => {
     if (!shared) return;
     if (!shared.lick) {
-      jamSet({
+      jamSeed({
         lick: { ...sourceLick }, tempo: playback.tempo, swing: playback.swing, groove: playback.grooveStyle,
         drums: playback.drumsEnabled, bass: playback.bassEnabled, chords: playback.chordsEnabled,
       });
-    } else if (shared.lick.id === sourceLick.id) {
-      lickIntent.current = false;
-    } else if (lickIntent.current) {
-      lickIntent.current = false;
+    } else if (sameLick) {
+      lickIntent.current = null;
+    } else if (lickIntent.current !== null && lickIntent.current !== sourceLick.id) {
+      lickIntent.current = null;
       jamSet({ lick: { ...sourceLick } });
     } else {
+      // Also where a failed "new lick" lands: back on the old lick, so follow the room.
+      lickIntent.current = null;
       try {
         selectLick(parseLick(shared.lick));
       } catch (err) {
@@ -206,7 +215,9 @@ function App() {
 
   // Follow the room's transport: start on the shared downbeat (or, joining
   // late, wherever the loop is now), and stop when anyone stops.
-  const roomPlaying = roomSynced && audioReady && !notesPending && shared.playing;
+  // While the connection is down the band stops here (Stop could not reach the
+  // room); on reconnect it rejoins the loop wherever the room is.
+  const roomPlaying = roomSynced && audioReady && !notesPending && jam.status === "open" && shared.playing;
   const roomStartAt = shared?.startAt ?? 0;
   const roomTempo = shared?.tempo ?? 0;
   const startRoomTransport = useEffectEvent(() => {
@@ -270,9 +281,9 @@ function App() {
 
   const handleNewLick = useCallback(() => {
     stopAll();
-    lickIntent.current = true;
+    lickIntent.current = sourceLick.id;
     newLick();
-  }, [newLick, stopAll]);
+  }, [newLick, stopAll, sourceLick.id]);
 
   // Studio licks start at their practice tempo; the knob's brass tick keeps the goal tempo.
   const pendingTempo = useRef<number | null>(null);
@@ -283,7 +294,7 @@ function App() {
       return;
     }
     pendingTempo.current = c.practiceTempo;
-    lickIntent.current = true;
+    lickIntent.current = lick.id;
     selectLick(c.lick);
   }, [lick.id, selectLick, changeTempo, stopAll]);
   useEffect(() => {
@@ -295,9 +306,9 @@ function App() {
 
   const handleToday = useCallback(() => {
     stopAll();
-    lickIntent.current = true;
+    lickIntent.current = sourceLick.id;
     showDaily();
-  }, [showDaily, stopAll]);
+  }, [showDaily, stopAll, sourceLick.id]);
 
   const handleModeChange = useCallback((next: Mode) => {
     stopAll();
@@ -306,12 +317,13 @@ function App() {
 
   // --- Sequencer editing ---
   const beatsPerBar = meterBeats(lick.timeSignature) ?? 4;
-  const canEdit = mode === "listen" && grid !== null && editorOpen;
+  // In a room, only once this browser shows the room's lick (never mid hand-off).
+  const canEdit = mode === "listen" && grid !== null && editorOpen && (!inRoom || roomSynced);
   // No chord-change splits here: they would re-cut notes the user never touched
   // (a note held across a change). Only bar lines and unwritable lengths split.
   const commitGrid = useCallback((g: Grid) => {
     const notes = gridToNotes(g);
-    if (inRoom) jamSet({ notes });
+    if (inRoom) jamSet({ notes }, sourceLick.id);
     else setEdit({ id: sourceLick.id, notes });
   }, [sourceLick.id, inRoom, jamSet]);
   // Show the room which pad this player has selected.
@@ -360,10 +372,10 @@ function App() {
   }, [grid, canEdit, commitGrid]);
 
   const handleRevert = useCallback(() => {
-    if (inRoom) jamSet({ notes: null });
+    if (inRoom) jamSet({ notes: null }, sourceLick.id);
     else setEdit(null);
     setArmed(null);
-  }, [inRoom, jamSet]);
+  }, [inRoom, jamSet, sourceLick.id]);
 
   const handleNoteOn = useCallback(
     (pitch: string, midi: number) => {

@@ -29,9 +29,18 @@ export function attachJamRooms(httpServer: UpgradeServer): void {
     if (!match) return; // Vite's own HMR socket
     const id = match[1];
     const existing = rooms.get(id);
-    if (!ROOM_ID.test(id) || (existing && existing.sockets.size >= MAX_PEERS * 2)) {
+    if (!ROOM_ID.test(id)) {
       socket.destroy();
       return;
+    }
+    // Same rule as the Durable Object: at the cap, sockets that never said hello make way.
+    if (existing && existing.sockets.size >= MAX_PEERS * 2) {
+      const idle = [...existing.sockets].filter(([, peer]) => !peer).map(([s]) => s);
+      if (idle.length === 0) {
+        socket.destroy();
+        return;
+      }
+      for (const s of idle) s.terminate();
     }
     wss.handleUpgrade(req, socket, head, ws => {
       const room = rooms.get(id) ?? { shared: emptyShared(), sockets: new Map() };

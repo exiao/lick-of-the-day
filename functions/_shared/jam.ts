@@ -8,7 +8,7 @@
 import { checkLick } from "./validate";
 import { DURATION_BEATS } from "./durations";
 
-export const JAM_COLORS = ["#e2553d", "#2446d8", "#1f9d73", "#b3479c", "#d98a12", "#0f8fb3", "#7a5be0", "#5c7a1f"];
+export const JAM_COLORS = ["#e2553d", "#1f9d73", "#7a5be0", "#d98a12", "#0f8fb3", "#b3479c", "#5c7a1f", "#c2255c"];
 export const MAX_PEERS = JAM_COLORS.length;
 export const MAX_MESSAGE_BYTES = 48_000;
 /** Play starts this far in the future so every client can start on the same beat. */
@@ -54,7 +54,11 @@ export type ClientMessage =
   | { t: "name"; name: string }
   | { t: "note"; on: boolean; pitch: string; at: number }
   | { t: "cursor"; x: number; y: number; step: number | null }
-  | { t: "set"; seq: number; patch: JamPatch };
+  /**
+   * `lick`: the lick this change was made against; the room drops the change if
+   * it has moved on to another lick. `seed`: only fill a room that has no lick yet.
+   */
+  | { t: "set"; seq: number; patch: JamPatch; lick?: string; seed?: boolean };
 
 export type ServerMessage =
   | { t: "welcome"; you: JamPeer; peers: JamPeer[]; state: JamShared; now: number }
@@ -65,7 +69,9 @@ export type ServerMessage =
   | { t: "peer"; peer: JamPeer }
   | { t: "note"; from: string; on: boolean; pitch: string; at: number }
   | { t: "cursor"; from: string; x: number; y: number; step: number | null }
-  | { t: "state"; from: string; seq: number; patch: JamPatch };
+  | { t: "state"; from: string; seq: number; patch: JamPatch }
+  /** The room refused a change (stale or malformed): here is what is true. */
+  | { t: "sync"; state: JamShared };
 
 export function emptyShared(): JamShared {
   return { lick: null, notes: null, tempo: 100, swing: 0, groove: null, drums: true, bass: true, chords: true, playing: false, startAt: 0 };
@@ -201,7 +207,12 @@ export function handleMessage(state: JamShared, peer: JamPeer, raw: string, now:
     }
     case "set": {
       const patch = cleanPatch(msg.patch);
-      if (Object.keys(patch).length === 0) return {};
+      // A change made against a lick the room has since left (an edit racing a
+      // lick switch) or a seed for a room someone else already filled is stale.
+      const stale = msg.seed === true
+        ? state.lick !== null
+        : !patch.lick && typeof msg.lick === "string" && msg.lick !== state.lick?.id;
+      if (stale || Object.keys(patch).length === 0) return { toSender: { t: "sync", state } };
       const applied = applyPatch(state, patch, now);
       return { state: applied.state, toAll: { t: "state", from: peer.id, seq: isNum(msg.seq) ? msg.seq : 0, patch: applied.patch } };
     }

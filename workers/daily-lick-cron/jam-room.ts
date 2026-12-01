@@ -1,5 +1,5 @@
 import {
-  admitPeer, emptyShared, handleMessage, MAX_PEERS, ROOM_ID,
+  admitPeer, emptyShared, handleMessage, MAX_MESSAGE_BYTES, MAX_PEERS, ROOM_ID,
   type JamPeer, type JamShared, type ServerMessage,
 } from "../../functions/_shared/jam";
 
@@ -47,8 +47,17 @@ export class JamRoom {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected a WebSocket", { status: 426 });
     }
-    // Sockets that never say hello still count, so cap them too.
-    if (this.state.getWebSockets().length >= MAX_PEERS * 2) return new Response("Room is full", { status: 503 });
+    // Sockets that never said hello must not hold a room's slots: at the cap,
+    // drop them to make room. A real client says hello as soon as it connects.
+    const sockets = this.state.getWebSockets();
+    if (sockets.length >= MAX_PEERS * 2) {
+      const idle = sockets.filter(ws => !this.peerOf(ws));
+      // Closing sockets linger until their handshake ends, so keep a hard ceiling too.
+      if (idle.length === 0 || sockets.length >= MAX_PEERS * 4) return new Response("Room is full", { status: 503 });
+      for (const ws of idle) {
+        try { ws.close(4000, "No hello"); } catch { /* already closed */ }
+      }
+    }
     const pair = new WebSocketPair();
     this.state.acceptWebSocket(pair[1]);
     return new Response(null, { status: 101, webSocket: pair[0] } as ResponseInit);
@@ -67,7 +76,7 @@ export class JamRoom {
   }
 
   async webSocketMessage(ws: Socket, data: string | ArrayBuffer): Promise<void> {
-    if (typeof data !== "string") return;
+    if (typeof data !== "string" || data.length > MAX_MESSAGE_BYTES) return;
     const now = Date.now();
     this.shared ??= (await this.state.storage.get<JamShared>("shared")) ?? emptyShared();
     const peer = this.peerOf(ws);

@@ -36,3 +36,6 @@ __pycache__/
 qa/artifacts/
 playwright-report/
 test-results/
+
+# Wrangler local state (holds request geo data)
+.wrangler/

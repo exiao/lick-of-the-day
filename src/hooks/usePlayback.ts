@@ -221,8 +221,14 @@ export function usePlayback(
     const attack = () => {
       const voice = melodyVoice();
       const prev = heldRef.current.get(key);
-      if (prev && !isPending(prev)) prev.triggerRelease(pitch);
-      voice.triggerAttack(pitch, undefined, owner ? 0.7 : 0.75);
+      heldRef.current.delete(key);
+      // Someone else (you or a jam peer) already holds this pitch on this
+      // instrument: share the sounding note, so one release ends it for both.
+      const sounding = [...heldRef.current].some(([other, v]) => v === voice && (other === pitch || other.endsWith(`|${pitch}`)));
+      if (!sounding) {
+        if (prev && !isPending(prev)) prev.triggerRelease(pitch);
+        voice.triggerAttack(pitch, undefined, owner ? 0.7 : 0.75);
+      }
       heldRef.current.set(key, voice);
     };
     if (audioFullyUnlocked()) {
@@ -255,7 +261,13 @@ export function usePlayback(
     const key = owner ? `${owner}|${pitch}` : pitch;
     const voice = heldRef.current.get(key);
     heldRef.current.delete(key);
-    if (voice && !isPending(voice)) voice.triggerRelease(pitch);
+    if (!voice || isPending(voice)) return;
+    // A release stops every sounding copy of that pitch on the instrument, so
+    // wait for the last player holding it (you or a jam peer) to let go.
+    for (const [other, otherVoice] of heldRef.current) {
+      if (otherVoice === voice && (other === pitch || other.endsWith(`|${pitch}`))) return;
+    }
+    voice.triggerRelease(pitch);
   }, []);
 
   // Latest inputs for the scheduling helpers, so a live edit or groove change can
@@ -527,13 +539,17 @@ export function usePlayback(
     const transport = Tone.getTransport();
     if (transport.state !== "started") return null;
     const ctx = Tone.getContext();
-    const loopSeconds = (form().loopBeats * 60) / transport.bpm.value;
-    const expected = ((beats * 60) / transport.bpm.value) % loopSeconds;
-    let drift = transport.getSecondsAtTime(ctx.currentTime) - expected;
-    if (drift > loopSeconds / 2) drift -= loopSeconds;
-    if (drift < -loopSeconds / 2) drift += loopSeconds;
-    // transport.seconds is the position at Tone's (look-ahead) now.
-    if (Math.abs(drift) > SYNC_TOLERANCE_SECONDS) transport.seconds = (expected + ctx.lookAhead) % loopSeconds;
+    // Compare in ticks (musical position): elapsed seconds stop matching beats
+    // as soon as the tempo has changed mid-loop.
+    const loopTicks = form().loopBeats * transport.PPQ;
+    const secondsPerTick = 60 / (transport.bpm.value * transport.PPQ);
+    const expected = (beats * transport.PPQ) % loopTicks;
+    let ahead = (transport.getTicksAtTime(ctx.currentTime) % loopTicks) - expected;
+    if (ahead > loopTicks / 2) ahead -= loopTicks;
+    if (ahead < -loopTicks / 2) ahead += loopTicks;
+    const drift = ahead * secondsPerTick;
+    // transport.ticks is the position at Tone's (look-ahead) now.
+    if (Math.abs(drift) > SYNC_TOLERANCE_SECONDS) transport.ticks = Math.round(expected + ctx.lookAhead / secondsPerTick) % loopTicks;
     return drift;
   }, [form]);
 
@@ -608,14 +624,14 @@ export function usePlayback(
   // Release anything still held if the tab loses focus (keyup never arrives).
   useEffect(() => {
     const releaseAll = () => {
-      for (const [pitch, voice] of heldRef.current) {
-        if (!isPending(voice)) voice.triggerRelease(pitch);
+      // Only this player's keys: a jam peer's key is released by their own note-off.
+      for (const key of [...heldRef.current.keys()]) {
+        if (!key.includes("|")) noteOff(key);
       }
-      heldRef.current.clear();
     };
     window.addEventListener("blur", releaseAll);
     return () => window.removeEventListener("blur", releaseAll);
-  }, []);
+  }, [noteOff]);
 
   useEffect(() => {
     return () => {
