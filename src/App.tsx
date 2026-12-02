@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type PointerEvent } from "react";
 import { useLick } from "./hooks/useLick";
 import { usePlayback } from "./hooks/usePlayback";
 import { usePracticeMode } from "./hooks/usePracticeMode";
@@ -25,6 +25,13 @@ import { Piano } from "./components/Piano";
 import { Pathway, type StudioSet } from "./components/Pathway";
 import { Sequencer } from "./components/Sequencer";
 import { GrooveControls } from "./components/GrooveControls";
+import { JoinGate, PeerCursors, RoomBar } from "./components/JamRoom";
+import { useJamRoom } from "./jam/useJamRoom";
+import { newRoomId, readName, readRoomId, saveName, writeRoomId } from "./jam/local";
+import { beatsSince, type JamPeer } from "../functions/_shared/jam";
+import { GROOVE_STYLES, type GrooveStyle } from "./audio/groove";
+import { parseLick } from "./utils/lick-validation";
+import { unlockAudio } from "./utils/audio-unlock";
 
 const STUDIO_SETS: StudioSet[] = [
   { id: "soul", title: "R&B / soul set", blurb: "Syncopated call-and-response phrases that leave room for the groove.", licks: SOUL_LICKS },
@@ -37,12 +44,36 @@ const hasTie = (abc: string) =>
 const ALL_STUDIO = STUDIO_SETS.flatMap(set => set.licks.map(c => ({ set, c })));
 
 type Mode = "listen" | "practice";
+const noop = () => {};
 
 function App() {
   const { lick: sourceLick, loading, error, newLick, isDaily, notesPending, selectLick, showDaily } = useLick();
   const [mode, setMode] = useState<Mode>("listen");
   const [flash, setFlash] = useState<{ midi: number; kind: "hit" | "miss"; id: number } | null>(null);
   const flashId = useRef(0);
+
+  // --- Jam room: with ?room=<id>, the lick, edits, band settings and transport
+  // below are shared with everyone in the room. Without it nothing here runs. ---
+  const [roomId, setRoomId] = useState(readRoomId);
+  const [playerName, setPlayerName] = useState(readName);
+  const [audioReady, setAudioReady] = useState(false);
+  const [toneReady, setToneReady] = useState(false);
+  const inRoom = roomId !== null;
+  // Peers' keys sound through the playback hook, which is created further down.
+  const remoteNote = useRef<(peerId: string, on: boolean, pitch: string) => void>(noop);
+  const onRemoteNote = useCallback((peerId: string, on: boolean, pitch: string) => remoteNote.current(peerId, on, pitch), []);
+  const jam = useJamRoom(roomId, playerName, onRemoteNote);
+  const { set: jamSet, seed: jamSeed, sendNote, sendCursor, sendStep, rename: jamRename, serverNow } = jam;
+  const shared = jam.shared;
+  const roomLick = shared?.lick ?? null;
+  // Same lick means same content, not just the same id: a daily lick can be
+  // regenerated under its date.
+  const sameLick = useMemo(
+    () => roomLick !== null && roomLick.id === sourceLick.id && JSON.stringify(roomLick) === JSON.stringify(sourceLick),
+    [roomLick, sourceLick],
+  );
+  /** The room has welcomed us and this browser is showing the room's lick. */
+  const roomSynced = shared !== null && sameLick;
 
   // Warm the Tone.js chunk on the user's first interaction anywhere on the
   // page, so it's cached by the time they hit Play / a piano key. Kept out of
@@ -65,18 +96,22 @@ function App() {
   const [edit, setEdit] = useState<{ id: string; notes: Note[] } | null>(null);
   const [armed, setArmed] = useState<number | null>(null);
   const [armedFor, setArmedFor] = useState(sourceLick.id);
-  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(inRoom);
   if (armedFor !== sourceLick.id) {
     setArmedFor(sourceLick.id);
     setArmed(null);
     setEdit(null);
   }
-  const edited = edit !== null && edit.id === sourceLick.id;
+  // In a room the edit is the room's; on your own it is local state.
+  const editNotes: Note[] | null = inRoom
+    ? (roomSynced ? (shared.notes as Note[] | null) : null)
+    : edit && edit.id === sourceLick.id ? edit.notes : null;
+  const edited = editNotes !== null;
   // Once the notes are complete, the staff is always drawn from them (not from
   // the lick's own ABC, which a generated lick can get wrong), so what you read,
   // what the pads show and what you hear are one list of notes.
   const lick: Lick = useMemo(() => {
-    const notes = edit && edit.id === sourceLick.id ? edit.notes : sourceLick.notes;
+    const notes = editNotes ?? sourceLick.notes;
     if (notesPending || notes.length === 0) return sourceLick;
     try {
       const abc = notesToAbc(notes, {
@@ -90,7 +125,7 @@ function App() {
       console.warn("[sequencer] could not write notation from notes:", err);
       return { ...sourceLick, notes };
     }
-  }, [sourceLick, edit, notesPending]);
+  }, [sourceLick, editNotes, notesPending]);
   const grid = useMemo(
     () => (notesPending ? null : notesToGrid(lick.notes, lick.bars, lick.timeSignature)),
     [lick.notes, lick.bars, lick.timeSignature, notesPending],
@@ -109,50 +144,192 @@ function App() {
   // identity across a playback sweep — otherwise depending on the whole
   // `playback` object (recreated each render) rebuilds them every note tick and
   // defeats the memo on Header/Piano.
-  const { stop: stopPlayback, noteOn, noteOff, setTempo, play, pause, isPlaying } = playback;
+  const {
+    stop: stopPlayback, noteOn, noteOff, setTempo, setSwing, setGrooveStyle, setDrumsEnabled, setBassEnabled,
+    setChordsEnabled, play, playSynced, resync, pause, isPlaying,
+  } = playback;
   const { checkNote } = practice;
 
-  const handleNewLick = useCallback(() => {
+  useEffect(() => {
+    remoteNote.current = (peerId, on, pitch) => (on ? noteOn(pitch, peerId) : noteOff(pitch, peerId));
+  }, [noteOn, noteOff]);
+
+  // Band controls: in a room every change also goes to the room.
+  const changeTempo = useCallback((bpm: number) => { setTempo(bpm); if (inRoom) jamSet({ tempo: bpm }); }, [inRoom, jamSet, setTempo]);
+  const changeSwing = useCallback((amount: number) => { setSwing(amount); if (inRoom) jamSet({ swing: amount }); }, [inRoom, jamSet, setSwing]);
+  const changeGroove = useCallback((style: GrooveStyle) => { setGrooveStyle(style); if (inRoom) jamSet({ groove: style }); }, [inRoom, jamSet, setGrooveStyle]);
+  const changeDrums = useCallback((on: boolean) => { setDrumsEnabled(on); if (inRoom) jamSet({ drums: on }); }, [inRoom, jamSet, setDrumsEnabled]);
+  const changeBass = useCallback((on: boolean) => { setBassEnabled(on); if (inRoom) jamSet({ bass: on }); }, [inRoom, jamSet, setBassEnabled]);
+  const changeChords = useCallback((on: boolean) => { setChordsEnabled(on); if (inRoom) jamSet({ chords: on }); }, [inRoom, jamSet, setChordsEnabled]);
+  // In a room the transport is everyone's: play, pause and stop go through it.
+  const startAll = useCallback(() => { if (inRoom) jamSet({ playing: true }); else play(); }, [inRoom, jamSet, play]);
+  const stopAll = useCallback(() => { if (inRoom) jamSet({ playing: false }); else stopPlayback(); }, [inRoom, jamSet, stopPlayback]);
+
+  // The room's lick is the lick, unless this player just picked another one
+  // (then the room follows them). The first player in gives the room its lick.
+  // The id of the lick this player was on when they asked for another one.
+  const lickIntent = useRef<string | null>(null);
+  const welcomed = shared !== null;
+  const syncLick = useEffectEvent(() => {
+    if (!shared) return;
+    if (!shared.lick) {
+      jamSeed({
+        lick: { ...sourceLick }, tempo: playback.tempo, swing: playback.swing, groove: playback.grooveStyle,
+        drums: playback.drumsEnabled, bass: playback.bassEnabled, chords: playback.chordsEnabled,
+      });
+    } else if (sameLick) {
+      lickIntent.current = null;
+    } else if (lickIntent.current !== null && lickIntent.current !== sourceLick.id) {
+      lickIntent.current = null;
+      jamSet({ lick: { ...sourceLick } });
+    } else {
+      // Also where a failed "new lick" lands: back on the old lick, so follow the room.
+      lickIntent.current = null;
+      try {
+        selectLick(parseLick(shared.lick));
+      } catch (err) {
+        console.warn("[jam] the room's lick could not be shown:", err);
+      }
+    }
+  });
+  // Declared before the practice-tempo effect below, so a newly picked lick
+  // reaches the room before its practice tempo does.
+  useEffect(() => {
+    if (welcomed && !loading && !notesPending) syncLick();
+  }, [welcomed, roomLick, sourceLick, loading, notesPending]);
+
+  // Follow the room's band settings.
+  useEffect(() => {
+    if (!shared || !roomSynced) return;
+    if (playback.tempo !== shared.tempo) setTempo(shared.tempo);
+    if (playback.swing !== shared.swing) setSwing(shared.swing);
+    const groove = GROOVE_STYLES.find(g => g.value === shared.groove)?.value;
+    if (groove && groove !== playback.grooveStyle) setGrooveStyle(groove);
+    if (playback.drumsEnabled !== shared.drums) setDrumsEnabled(shared.drums);
+    if (playback.bassEnabled !== shared.bass) setBassEnabled(shared.bass);
+    if (playback.chordsEnabled !== shared.chords) setChordsEnabled(shared.chords);
+  }, [
+    shared, roomSynced, playback.tempo, playback.swing, playback.grooveStyle, playback.drumsEnabled, playback.bassEnabled,
+    playback.chordsEnabled, setTempo, setSwing, setGrooveStyle, setDrumsEnabled, setBassEnabled, setChordsEnabled,
+  ]);
+
+  // Follow the room's transport: start on the shared downbeat (or, joining
+  // late, wherever the loop is now), and stop when anyone stops.
+  // While the connection is down the band stops here (Stop could not reach the
+  // room); on reconnect it rejoins the loop wherever the room is.
+  const roomPlaying = roomSynced && audioReady && !notesPending && jam.status === "open" && shared.playing;
+  const roomStartAt = shared?.startAt ?? 0;
+  const roomTempo = shared?.tempo ?? 0;
+  const startRoomTransport = useEffectEvent(() => {
+    if (!shared) return;
+    const { startAt, tempo, swing } = shared;
+    playSynced({ beats: () => beatsSince(startAt, tempo, serverNow()), tempo, swing });
+  });
+  useEffect(() => {
+    if (!inRoom) return;
+    if (roomPlaying) startRoomTransport();
+    else stopPlayback();
+  }, [inRoom, roomPlaying, stopPlayback]);
+  // Hold the loop to the room's clock: after a tempo change, and against slow drift.
+  const drift = useRef<number | null>(null);
+  useEffect(() => {
+    if (!roomPlaying) return;
+    const check = () => { drift.current = resync(beatsSince(roomStartAt, roomTempo, serverNow())); };
+    check();
+    const timer = window.setInterval(check, 2000);
+    return () => window.clearInterval(timer);
+  }, [roomPlaying, roomStartAt, roomTempo, resync, serverNow]);
+
+  // Sound has to be switched on by a click before a room can play through this tab.
+  useEffect(() => {
+    if (!inRoom) return;
+    let live = true;
+    void loadTone().then(preloadPianoSampler).then(() => { if (live) setToneReady(true); }).catch(err => console.warn("[audio] preload failed:", err));
+    return () => { live = false; };
+  }, [inRoom]);
+  const enableAudio = useCallback(() => {
+    void unlockAudio().then(ok => { if (ok) setAudioReady(true); }).catch(noop);
+  }, []);
+
+  const handleStartRoom = useCallback(() => {
     stopPlayback();
+    const id = newRoomId();
+    writeRoomId(id);
+    setRoomId(id);
+    setEditorOpen(true);
+    enableAudio();
+  }, [enableAudio, stopPlayback]);
+  const handleLeaveRoom = useCallback(() => {
+    stopPlayback();
+    writeRoomId(null);
+    setRoomId(null);
+  }, [stopPlayback]);
+  const handleRename = useCallback((name: string) => {
+    setPlayerName(name);
+    saveName(name);
+    jamRename(name);
+  }, [jamRename]);
+
+  // Diagnostics for the two-browser QA run (qa/jam.spec.ts): clock, drift, note delays.
+  const noteDelays = jam.noteDelays;
+  useEffect(() => {
+    if (!inRoom) return;
+    const debug = { serverNow, drift: () => drift.current, noteDelays };
+    (window as unknown as { __jam?: typeof debug }).__jam = debug;
+    return () => { delete (window as unknown as { __jam?: typeof debug }).__jam; };
+  }, [inRoom, serverNow, noteDelays]);
+
+  const handleNewLick = useCallback(() => {
+    stopAll();
+    lickIntent.current = sourceLick.id;
     newLick();
-  }, [newLick, stopPlayback]);
+  }, [newLick, stopAll, sourceLick.id]);
 
   // Studio licks start at their practice tempo; the knob's brass tick keeps the goal tempo.
   const pendingTempo = useRef<number | null>(null);
   const handleSelectStudio = useCallback((c: CuratedLick) => {
-    stopPlayback();
+    stopAll();
     if (c.lick.id === lick.id) {
-      setTempo(c.practiceTempo);
+      changeTempo(c.practiceTempo);
       return;
     }
     pendingTempo.current = c.practiceTempo;
+    lickIntent.current = lick.id;
     selectLick(c.lick);
-  }, [lick.id, selectLick, setTempo, stopPlayback]);
+  }, [lick.id, selectLick, changeTempo, stopAll]);
   useEffect(() => {
     if (pendingTempo.current !== null) {
-      setTempo(pendingTempo.current);
+      changeTempo(pendingTempo.current);
       pendingTempo.current = null;
     }
-  }, [lick.id, setTempo]);
+  }, [lick.id, changeTempo]);
 
   const handleToday = useCallback(() => {
-    stopPlayback();
+    stopAll();
+    lickIntent.current = sourceLick.id;
     showDaily();
-  }, [showDaily, stopPlayback]);
+  }, [showDaily, stopAll, sourceLick.id]);
 
   const handleModeChange = useCallback((next: Mode) => {
-    stopPlayback();
+    stopAll();
     setMode(next);
-  }, [stopPlayback]);
+  }, [stopAll]);
 
   // --- Sequencer editing ---
   const beatsPerBar = meterBeats(lick.timeSignature) ?? 4;
-  const canEdit = mode === "listen" && grid !== null && editorOpen;
+  // In a room, only once this browser shows the room's lick (never mid hand-off).
+  const canEdit = mode === "listen" && grid !== null && editorOpen && (!inRoom || roomSynced);
   // No chord-change splits here: they would re-cut notes the user never touched
   // (a note held across a change). Only bar lines and unwritable lengths split.
   const commitGrid = useCallback((g: Grid) => {
-    setEdit({ id: sourceLick.id, notes: gridToNotes(g) });
-  }, [sourceLick.id]);
+    const notes = gridToNotes(g);
+    if (inRoom) jamSet({ notes }, sourceLick.id);
+    else setEdit({ id: sourceLick.id, notes });
+  }, [sourceLick.id, inRoom, jamSet]);
+  // Show the room which pad this player has selected.
+  useEffect(() => {
+    if (inRoom) sendStep(canEdit ? armed : null);
+  }, [inRoom, canEdit, armed, sendStep]);
 
   // A short audition of an edited step, unless the transport is already playing it.
   const audition = useCallback((pitch: string) => {
@@ -195,13 +372,15 @@ function App() {
   }, [grid, canEdit, commitGrid]);
 
   const handleRevert = useCallback(() => {
-    setEdit(null);
+    if (inRoom) jamSet({ notes: null }, sourceLick.id);
+    else setEdit(null);
     setArmed(null);
-  }, []);
+  }, [inRoom, jamSet, sourceLick.id]);
 
   const handleNoteOn = useCallback(
     (pitch: string, midi: number) => {
       noteOn(pitch);
+      if (inRoom) sendNote(true, pitch);
       if (mode === "practice") {
         const result = checkNote(pitch);
         setFlash({ midi, kind: result === "correct" ? "hit" : "miss", id: ++flashId.current });
@@ -210,9 +389,40 @@ function App() {
         commitGrid(setStepPitch(grid, armed, pitch));
       }
     },
-    [noteOn, mode, checkNote, canEdit, grid, armed, commitGrid],
+    [noteOn, inRoom, sendNote, mode, checkNote, canEdit, grid, armed, commitGrid],
   );
-  const handleNoteOff = useCallback((pitch: string) => noteOff(pitch), [noteOff]);
+  const handleNoteOff = useCallback((pitch: string) => {
+    noteOff(pitch);
+    if (inRoom) sendNote(false, pitch);
+  }, [noteOff, inRoom, sendNote]);
+
+  // Who is holding which key, and who has which pad selected.
+  const { peers, held, steps: peerSteps } = jam;
+  const remoteKeys = useMemo(() => {
+    const keys: Record<number, string> = {};
+    for (const peer of peers) {
+      for (const pitch of held[peer.id] ?? []) {
+        const midi = pitchToMidiOrNull(pitch);
+        if (midi !== null) keys[midi] = peer.color;
+      }
+    }
+    return keys;
+  }, [peers, held]);
+  const remotePads = useMemo(() => {
+    const pads: Record<number, JamPeer> = {};
+    for (const peer of peers) {
+      const step = peerSteps[peer.id];
+      if (step !== undefined) pads[step] = peer;
+    }
+    return pads;
+  }, [peers, peerSteps]);
+  const playingPeers = useMemo(() => peers.filter(p => (held[p.id]?.length ?? 0) > 0).map(p => p.id), [peers, held]);
+
+  const handlePointerMove = useCallback((e: PointerEvent<HTMLDivElement>) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    sendCursor((e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height);
+  }, [sendCursor]);
+  const handlePointerLeave = useCallback(() => sendCursor(-1, -1), [sendCursor]);
 
   // Space toggles the transport (unless a control has focus and wants it).
   useEffect(() => {
@@ -221,12 +431,15 @@ function App() {
       if (e.target instanceof HTMLElement && e.target !== document.body) return;
       e.preventDefault();
       if (notesPending && !isPlaying) return;
-      if (isPlaying) pause();
+      if (inRoom) {
+        if (isPlaying) stopAll();
+        else if (roomSynced && audioReady) startAll();
+      } else if (isPlaying) pause();
       else play();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isPlaying, pause, play, notesPending]);
+  }, [isPlaying, pause, play, notesPending, inRoom, roomSynced, audioReady, startAll, stopAll]);
 
   // --- What the display and keybed describe right now ---
   const onsets = useMemo(() => noteOnsets(lick.notes), [lick.notes]);
@@ -255,7 +468,11 @@ function App() {
 
   return (
     <main className="mx-auto max-w-5xl px-3 py-5 sm:px-6 sm:py-9 space-y-8">
-      <div className="chassis p-4 sm:p-7 space-y-5">
+      <div
+        className="chassis relative p-4 sm:p-7 space-y-5"
+        onPointerMove={inRoom ? handlePointerMove : undefined}
+        onPointerLeave={inRoom ? handlePointerLeave : undefined}
+      >
         <Header
           onNewLick={handleNewLick}
           loading={loading}
@@ -266,6 +483,19 @@ function App() {
           isDaily={isDaily}
           lickId={lick.id}
           tempo={lick.tempo}
+        />
+
+        <RoomBar
+          inRoom={inRoom}
+          status={jam.status}
+          self={jam.self}
+          peers={peers}
+          name={playerName}
+          pingMs={jam.pingMs}
+          playing={playingPeers}
+          onStart={handleStartRoom}
+          onLeave={handleLeaveRoom}
+          onRename={handleRename}
         />
 
         {error && (
@@ -301,20 +531,20 @@ function App() {
 
         <TransportControls
           isPlaying={playback.isPlaying}
-          onPlay={playback.play}
-          onPause={playback.pause}
-          onStop={playback.stop}
+          onPlay={inRoom ? startAll : playback.play}
+          onPause={inRoom ? stopAll : playback.pause}
+          onStop={stopAll}
           tempo={playback.tempo}
           originalTempo={lick.tempo}
-          onTempoChange={playback.setTempo}
+          onTempoChange={changeTempo}
           swing={playback.swing}
           originalSwing={lick.swing ?? 0}
-          onSwingChange={playback.setSwing}
-          loopEnabled={playback.loopEnabled}
-          onLoopToggle={playback.setLoopEnabled}
+          onSwingChange={changeSwing}
+          loopEnabled={inRoom || playback.loopEnabled}
+          onLoopToggle={inRoom ? noop : playback.setLoopEnabled}
           clickEnabled={playback.clickEnabled}
           onClickToggle={playback.setClickEnabled}
-          playDisabled={notesPending}
+          playDisabled={notesPending || (inRoom && !(roomSynced && audioReady))}
         />
 
         {playback.audioNotice && (
@@ -323,13 +553,13 @@ function App() {
 
         <GrooveControls
           style={playback.grooveStyle}
-          onStyleChange={playback.setGrooveStyle}
+          onStyleChange={changeGroove}
           drumsEnabled={playback.drumsEnabled}
-          onDrumsToggle={playback.setDrumsEnabled}
+          onDrumsToggle={changeDrums}
           bassEnabled={playback.bassEnabled}
-          onBassToggle={playback.setBassEnabled}
+          onBassToggle={changeBass}
           chordsEnabled={playback.chordsEnabled}
-          onChordsToggle={playback.setChordsEnabled}
+          onChordsToggle={changeChords}
         />
 
         <div className="flex flex-col gap-3 border-t border-[var(--plate-lo)] pt-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -357,6 +587,7 @@ function App() {
           chordTones={chordTones}
           targetMidi={targetMidi}
           flash={flash}
+          remoteKeys={remoteKeys}
         />
 
         <details
@@ -381,6 +612,7 @@ function App() {
                 edited={edited}
                 target={mode === "practice" && practice.showHint && focusIndex >= 0 ? Math.round((onsets[focusIndex] ?? 0) * 4) : null}
                 steps={playback.steps}
+                peerPads={remotePads}
                 onPad={handlePad}
                 onNudge={handleNudge}
                 onClear={handleClear}
@@ -389,7 +621,21 @@ function App() {
             </div>
           )}
         </details>
+
+        {inRoom && <PeerCursors peers={peers} cursors={jam.cursors} />}
       </div>
+
+      {inRoom && !audioReady && (
+        <JoinGate
+          lickTitle={lick.title}
+          peers={peers}
+          name={playerName}
+          ready={toneReady}
+          onRename={handleRename}
+          onJoin={enableAudio}
+          onLeave={handleLeaveRoom}
+        />
+      )}
 
       <Pathway
         sets={STUDIO_SETS}

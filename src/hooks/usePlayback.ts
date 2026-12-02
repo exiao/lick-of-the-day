@@ -76,6 +76,19 @@ function createStepStore(): StepStore & { set: (step: number) => void } {
 const pendingVoices = new WeakSet<Voice>();
 const isPending = (v: Voice | undefined) => v !== undefined && pendingVoices.has(v);
 
+/** A shared-clock start: where the room's loop is, and at what tempo and swing. */
+export interface PlaySync {
+  /** Beats since beat 0 of the loop right now (negative while the start is still ahead). */
+  beats: () => number;
+  tempo: number;
+  swing: number;
+}
+
+// Start this far ahead on the audio clock so the first notes are never late.
+const SYNC_LEAD_SECONDS = 0.15;
+// Re-seek only past this error; smaller drift is inaudible and a seek is not free.
+const SYNC_TOLERANCE_SECONDS = 0.03;
+
 interface UsePlaybackReturn {
   isPlaying: boolean;
   audioNotice: string | null;
@@ -83,11 +96,15 @@ interface UsePlaybackReturn {
   /** Beat (0-based, from the top of the lick) under the playhead, or -1. */
   currentBeat: number;
   play: () => void;
+  /** Start looping in time with a jam room's shared clock (audio must already be unlocked). */
+  playSynced: (sync: PlaySync) => void;
+  /** Seek back onto the room's clock if this transport has drifted. Returns the drift in seconds. */
+  resync: (beats: number) => number | null;
   pause: () => void;
   stop: () => void;
-  /** Press/release a key: sustains while held, like a real keyboard. */
-  noteOn: (pitch: string) => void;
-  noteOff: (pitch: string) => void;
+  /** Press/release a key: sustains while held, like a real keyboard. `owner` keeps a jam peer's keys apart from yours. */
+  noteOn: (pitch: string, owner?: string) => void;
+  noteOff: (pitch: string, owner?: string) => void;
   tempo: number;
   setTempo: (bpm: number) => void;
   swing: number;
@@ -199,19 +216,28 @@ export function usePlayback(
     [melodyVoice],
   );
 
-  const noteOn = useCallback((pitch: string) => {
+  const noteOn = useCallback((pitch: string, owner?: string) => {
+    const key = owner ? `${owner}|${pitch}` : pitch;
     const attack = () => {
       const voice = melodyVoice();
-      const prev = heldRef.current.get(pitch);
-      if (prev && !isPending(prev)) prev.triggerRelease(pitch);
-      voice.triggerAttack(pitch, undefined, 0.75);
-      heldRef.current.set(pitch, voice);
+      const prev = heldRef.current.get(key);
+      heldRef.current.delete(key);
+      // Someone else (you or a jam peer) already holds this pitch on this
+      // instrument: share the sounding note, so one release ends it for both.
+      const sounding = [...heldRef.current].some(([other, v]) => v === voice && (other === pitch || other.endsWith(`|${pitch}`)));
+      if (!sounding) {
+        if (prev && !isPending(prev)) prev.triggerRelease(pitch);
+        voice.triggerAttack(pitch, undefined, owner ? 0.7 : 0.75);
+      }
+      heldRef.current.set(key, voice);
     };
     if (audioFullyUnlocked()) {
-      setAudioNotice(null);
+      if (!owner) setAudioNotice(null);
       attack();
       return;
     }
+    // A peer's key is not a gesture here, so it cannot unlock audio.
+    if (owner) return;
     // First touch: the unlock is async. Mark the key held now; if it's already
     // been released by the time audio is ready, play a short tap instead.
     const pending = {} as Voice;
@@ -231,10 +257,17 @@ export function usePlayback(
     });
   }, [melodyVoice, triggerMelody]);
 
-  const noteOff = useCallback((pitch: string) => {
-    const voice = heldRef.current.get(pitch);
-    heldRef.current.delete(pitch);
-    if (voice && !isPending(voice)) voice.triggerRelease(pitch);
+  const noteOff = useCallback((pitch: string, owner?: string) => {
+    const key = owner ? `${owner}|${pitch}` : pitch;
+    const voice = heldRef.current.get(key);
+    heldRef.current.delete(key);
+    if (!voice || isPending(voice)) return;
+    // A release stops every sounding copy of that pitch on the instrument, so
+    // wait for the last player holding it (you or a jam peer) to let go.
+    for (const [other, otherVoice] of heldRef.current) {
+      if (otherVoice === voice && (other === pitch || other.endsWith(`|${pitch}`))) return;
+    }
+    voice.triggerRelease(pitch);
   }, []);
 
   // Latest inputs for the scheduling helpers, so a live edit or groove change can
@@ -414,7 +447,7 @@ export function usePlayback(
     bassPartRef.current = bassPart;
   }, [form]);
 
-  const play = useCallback(async () => {
+  const start = useCallback(async (sync?: PlaySync) => {
     try {
       if (!(await unlockAudio())) {
         setAudioNotice("Tap Play again to enable audio.");
@@ -427,7 +460,7 @@ export function usePlayback(
     setAudioNotice(null);
     // Keep the transport position and scheduled parts when resuming a pause.
     const existingTransport = getTone().getTransport();
-    if (partRef.current && existingTransport.state === "paused") {
+    if (!sync && partRef.current && existingTransport.state === "paused") {
       existingTransport.start();
       setIsPlaying(true);
       return;
@@ -438,9 +471,10 @@ export function usePlayback(
     const transport = Tone.getTransport();
     const { beatsPerBar, totalBeats, loopBeats } = form();
 
+    const bpm = sync?.tempo ?? tempo;
     transport.timeSignature = beatsPerBar;
-    transport.bpm.value = tempo;
-    transport.swing = swing;
+    transport.bpm.value = bpm;
+    transport.swing = sync?.swing ?? swing;
 
     const melodyOnsets = scheduleMelody();
     scheduleComp(melodyOnsets);
@@ -466,11 +500,11 @@ export function usePlayback(
     }, "16n", 0);
 
     transport.setLoopPoints(0, beatsToTransportTime(loopBeats, beatsPerBar));
-    transport.loop = loopEnabled;
+    transport.loop = sync ? true : loopEnabled;
 
     // Stop after the form (never reached while looping; turning the loop off
     // mid-play lets the transport run on into this).
-    if (notesRef.current.length > 0) {
+    if (!sync && notesRef.current.length > 0) {
       const endTime = beatsToTransportTime(Math.max(totalBeats, loopBeats) + 1, beatsPerBar);
       transport.scheduleOnce((time) => {
         Tone.getDraw().schedule(() => {
@@ -483,9 +517,41 @@ export function usePlayback(
       }, endTime);
     }
 
-    transport.start();
+    if (sync) {
+      // Land on the room's beat: where the loop will be once the lead has passed.
+      const at = Tone.getContext().currentTime + SYNC_LEAD_SECONDS;
+      const elapsed = (sync.beats() * 60) / bpm + SYNC_LEAD_SECONDS;
+      const loopSeconds = (loopBeats * 60) / bpm;
+      if (elapsed <= 0) transport.start(at - elapsed, 0);
+      else transport.start(at, elapsed % loopSeconds);
+    } else {
+      transport.start();
+    }
     setIsPlaying(true);
   }, [tempo, swing, loopEnabled, form, scheduleMelody, scheduleComp, scheduleGroove, getClickSynth, stop, stepStore]);
+
+  const play = useCallback(() => { void start(); }, [start]);
+  const playSynced = useCallback((sync: PlaySync) => { void start(sync); }, [start]);
+
+  const resync = useCallback((beats: number): number | null => {
+    if (!toneLoaded() || !partRef.current || beats < 0) return null;
+    const Tone = getTone();
+    const transport = Tone.getTransport();
+    if (transport.state !== "started") return null;
+    const ctx = Tone.getContext();
+    // Compare in ticks (musical position): elapsed seconds stop matching beats
+    // as soon as the tempo has changed mid-loop.
+    const loopTicks = form().loopBeats * transport.PPQ;
+    const secondsPerTick = 60 / (transport.bpm.value * transport.PPQ);
+    const expected = (beats * transport.PPQ) % loopTicks;
+    let ahead = (transport.getTicksAtTime(ctx.currentTime) % loopTicks) - expected;
+    if (ahead > loopTicks / 2) ahead -= loopTicks;
+    if (ahead < -loopTicks / 2) ahead += loopTicks;
+    const drift = ahead * secondsPerTick;
+    // transport.ticks is the position at Tone's (look-ahead) now.
+    if (Math.abs(drift) > SYNC_TOLERANCE_SECONDS) transport.ticks = Math.round(expected + ctx.lookAhead / secondsPerTick) % loopTicks;
+    return drift;
+  }, [form]);
 
   // A different lick (e.g. today's lick arriving while the fallback plays)
   // never plays inside the previous lick's form, tempo or groove.
@@ -558,14 +624,14 @@ export function usePlayback(
   // Release anything still held if the tab loses focus (keyup never arrives).
   useEffect(() => {
     const releaseAll = () => {
-      for (const [pitch, voice] of heldRef.current) {
-        if (!isPending(voice)) voice.triggerRelease(pitch);
+      // Only this player's keys: a jam peer's key is released by their own note-off.
+      for (const key of [...heldRef.current.keys()]) {
+        if (!key.includes("|")) noteOff(key);
       }
-      heldRef.current.clear();
     };
     window.addEventListener("blur", releaseAll);
     return () => window.removeEventListener("blur", releaseAll);
-  }, []);
+  }, [noteOff]);
 
   useEffect(() => {
     return () => {
@@ -582,7 +648,7 @@ export function usePlayback(
   }, [stop]);
 
   return {
-    isPlaying, audioNotice, currentNoteIndex, currentBeat, play, pause, stop, noteOn, noteOff,
+    isPlaying, audioNotice, currentNoteIndex, currentBeat, play, playSynced, resync, pause, stop, noteOn, noteOff,
     tempo, setTempo, swing, setSwing, chordsEnabled, setChordsEnabled: setChordsEnabledLive,
     loopEnabled, setLoopEnabled, clickEnabled, setClickEnabled,
     grooveStyle, setGrooveStyle, drumsEnabled, setDrumsEnabled, bassEnabled, setBassEnabled,

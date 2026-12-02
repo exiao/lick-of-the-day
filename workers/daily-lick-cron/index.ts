@@ -7,8 +7,12 @@ import {
   GROK_MODEL,
   GROK_MAX_TOKENS,
 } from "../../functions/_shared/lick-config";
+import { routeJamRoom } from "./jam-room";
+
+export { JamRoom } from "./jam-room";
 
 interface Env {
+  JAM_ROOM?: Parameters<typeof routeJamRoom>[1];
   ANTHROPIC_API_KEY: string;
   XAI_API_KEY: string;
   CRON_TRIGGER_TOKEN?: string;
@@ -228,6 +232,9 @@ export default {
   // Also handle HTTP requests so we can manually trigger for testing
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    // Pages reaches rooms through its JAM_ROOM binding; this route serves them
+    // from the worker itself (`wrangler dev`, or the workers.dev host).
+    if (url.pathname.startsWith("/api/room/")) return routeJamRoom(request, env.JAM_ROOM);
     if (url.pathname === "/trigger" && request.method === "POST") {
       if (!env.CRON_TRIGGER_TOKEN || request.headers.get("Authorization") !== `Bearer ${env.CRON_TRIGGER_TOKEN}`) {
         return Response.json({ error: "Forbidden" }, { status: 403 });

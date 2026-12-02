@@ -15,7 +15,8 @@
     "test:watch": "vitest --exclude \"qa/**\"",
     "qa": "node --import tsx qa/run.mjs fixture",
     "qa:negative": "node --import tsx qa/run.mjs negative",
-    "qa:live": "node --import tsx qa/run.mjs live"
+    "qa:live": "node --import tsx qa/run.mjs live",
+    "qa:jam": "playwright test --config playwright.jam.config.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.79.0",
@@ -29,9 +30,11 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.4",
+    "@playwright/test": "^1.63.0",
     "@types/node": "^24.12.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
+    "@types/ws": "^8.18.2",
     "@vercel/node": "^5.6.16",
     "@vitejs/plugin-react": "^6.0.0",
     "eslint": "^9.39.4",
@@ -44,6 +47,6 @@
     "typescript-eslint": "^8.56.1",
     "vite": "^8.0.0",
     "vitest": "^4.1.8",
-    "@playwright/test": "^1.63.0"
+    "ws": "^8.23.1"
   }
 }

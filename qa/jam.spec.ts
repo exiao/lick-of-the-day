@@ -1,0 +1,259 @@
+import { test, expect, type Browser, type BrowserContext, type Page, type WebSocketRoute } from '@playwright/test';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { readyLick } from './browser';
+import { EXPECTED } from './cases';
+
+const OUT = 'qa/artifacts/jam';
+const VIEWPORT = { width: 1280, height: 900 };
+
+// Tap whatever reaches the speakers, so "the other player's note sounds here"
+// is measured from this page's real audio output, not inferred from the UI.
+function tapAudio() {
+  const connect = AudioNode.prototype.connect as (this: AudioNode, ...args: unknown[]) => unknown;
+  const state = window as unknown as { __tap?: AnalyserNode; __peak: (ms: number) => Promise<number> };
+  AudioNode.prototype.connect = function (this: AudioNode, ...args: unknown[]) {
+    const target = args[0];
+    // The live context only: Tone renders its reverb tail in an offline one.
+    if (target instanceof AudioDestinationNode && target.context instanceof AudioContext) {
+      state.__tap ??= Object.assign(target.context.createAnalyser(), { fftSize: 2048 });
+      if (state.__tap.context === target.context) connect.call(this, state.__tap);
+    }
+    return connect.apply(this, args);
+  } as typeof AudioNode.prototype.connect;
+  state.__peak = async (ms) => {
+    const samples = new Float32Array(2048);
+    let peak = 0;
+    const end = performance.now() + ms;
+    while (performance.now() < end) {
+      state.__tap?.getFloatTimeDomainData(samples);
+      for (const v of samples) peak = Math.max(peak, Math.abs(v));
+      await new Promise(r => setTimeout(r, 15));
+    }
+    return peak;
+  };
+}
+
+async function player(browser: Browser, name: string, route?: (ws: WebSocketRoute) => void) {
+  const context = await browser.newContext({ viewport: VIEWPORT, recordVideo: { dir: `${OUT}/video`, size: VIEWPORT } });
+  await context.addInitScript(tapAudio);
+  await context.addInitScript(n => window.localStorage.setItem('jam-name', n), name);
+  if (route) await context.routeWebSocket(/\/api\/room\//, route);
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  return { context, page, errors, name };
+}
+
+/** Get through the join gate (the click that turns sound on) and wait for the room. */
+async function enter(page: Page) {
+  await expect(page.locator('.jam-status')).toContainText('Live');
+  // The host skips the gate when the click that opened the room already unlocked audio.
+  const join = page.getByRole('button', { name: 'Join with sound' });
+  await expect(async () => {
+    if (await join.isVisible()) await join.click();
+    await expect(page.getByRole('button', { name: /^(Play|Pause)$/ })).toBeEnabled({ timeout: 500 });
+  }).toPass({ timeout: 15_000 });
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+}
+
+/** The other players this page lists (order is not part of the contract). */
+const others = (page: Page, names: string[]) =>
+  expect.poll(async () => (await page.locator('.jam-peer-name').allTextContents()).sort()).toEqual([...names].sort());
+const peak = (page: Page, ms: number) => page.evaluate(m => (window as unknown as { __peak: (ms: number) => Promise<number> }).__peak(m), ms);
+const jam = <T>(page: Page, read: string) => page.evaluate(`(() => { const jam = window.__jam; return ${read}; })()`) as Promise<T>;
+const pads = (page: Page) => page.locator('.seq-pad');
+const lit = (page: Page) => page.evaluate(() => [...document.querySelectorAll('.seq-pad')].flatMap((p, i) => (p.hasAttribute('data-on') ? [i] : [])));
+
+/** When (wall clock) each sequencer step lights up on this page, for `ms`. */
+function stepTimes(page: Page, ms: number) {
+  return page.evaluate(duration => new Promise<[number, number][]>(resolve => {
+    const all = [...document.querySelectorAll('.seq-pad')];
+    const seen: [number, number][] = [];
+    const observer = new MutationObserver(records => {
+      for (const r of records) {
+        const el = r.target as Element;
+        if (el.hasAttribute('data-now')) seen.push([all.indexOf(el), Date.now()]);
+      }
+    });
+    for (const pad of all) observer.observe(pad, { attributes: true, attributeFilter: ['data-now'] });
+    setTimeout(() => { observer.disconnect(); resolve(seen); }, duration);
+  }), ms);
+}
+
+/** How far apart (ms) two pages light the same step of the same pass. */
+async function playheadGap(a: Page, b: Page) {
+  const [ta, tb] = await Promise.all([stepTimes(a, 4000), stepTimes(b, 4000)]);
+  const gaps: number[] = [];
+  for (const [step, at] of ta) {
+    const match = tb.filter(([s]) => s === step).map(([, t]) => Math.abs(t - at)).sort((x, y) => x - y)[0];
+    if (match !== undefined && match < 1000) gaps.push(match);
+  }
+  expect(gaps.length, 'both playheads moved through shared steps').toBeGreaterThan(8);
+  gaps.sort((x, y) => x - y);
+  return { median: gaps[Math.floor(gaps.length / 2)], max: gaps[gaps.length - 1], steps: gaps.length };
+}
+
+const stats = (values: number[]) => {
+  const sorted = [...values].sort((x, y) => x - y);
+  return { n: sorted.length, min: sorted[0], median: sorted[Math.floor(sorted.length / 2)], max: sorted[sorted.length - 1] };
+};
+
+test('multiplayer-jam-room', async ({ browser, request }, info) => {
+  await mkdir(OUT, { recursive: true });
+  expect((await request.post('http://127.0.0.1:4319/__qa/scenario?daily=healthy')).ok()).toBe(true);
+  const evidence: Record<string, unknown> = {};
+  const contexts: BrowserContext[] = [];
+
+  // --- Nina opens a room from the normal page ---
+  const nina = await player(browser, 'Nina');
+  contexts.push(nina.context);
+  await nina.page.goto('/');
+  await readyLick(nina.page, EXPECTED.daily.title);
+  await expect(nina.page.locator('.jam-status')).toHaveCount(0);
+  await nina.page.getByRole('button', { name: 'Jam together' }).click();
+  await expect(nina.page).toHaveURL(/\?room=[a-z0-9]{6}$/);
+  await enter(nina.page);
+  const invite = nina.page.url();
+
+  // --- Miles joins from the invite link ---
+  const miles = await player(browser, 'Miles');
+  contexts.push(miles.context);
+  await miles.page.goto(invite);
+  await enter(miles.page);
+  await readyLick(miles.page, EXPECTED.daily.title);
+  await others(nina.page, ['Miles']);
+  await others(miles.page, ['Nina']);
+  await nina.page.screenshot({ path: `${OUT}/01-two-players.png` });
+
+  // --- A key Nina holds shows, in her colour, and sounds for Miles ---
+  const key = nina.page.locator('.key-white').nth(4);
+  await key.scrollIntoViewIfNeeded();
+  await miles.page.locator('.key-white').nth(4).scrollIntoViewIfNeeded();
+  const midi = await key.getAttribute('data-midi');
+  const box = (await key.boundingBox())!;
+  const silence = await peak(miles.page, 300);
+  await nina.page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.7);
+  await nina.page.mouse.down();
+  await expect(miles.page.locator(`[data-midi="${midi}"][data-remote]`)).toBeVisible();
+  const sounding = await peak(miles.page, 400);
+  await miles.page.screenshot({ path: `${OUT}/02-remote-key-held.png` });
+  await nina.page.mouse.up();
+  await expect(miles.page.locator('[data-remote]')).toHaveCount(0);
+  expect(silence, 'Miles is silent before the note').toBeLessThan(0.001);
+  expect(sounding, "Nina's note comes out of Miles's audio output").toBeGreaterThan(0.01);
+  evidence.remoteNoteAudioPeak = { before: silence, during: sounding };
+
+  // Press-to-arrival delay over a run of notes (room clock, measured by the receiver).
+  for (let i = 0; i < 30; i++) {
+    await nina.page.mouse.down();
+    await nina.page.waitForTimeout(40);
+    await nina.page.mouse.up();
+    await nina.page.waitForTimeout(40);
+  }
+  await expect.poll(() => jam<number>(miles.page, 'jam.noteDelays.length')).toBeGreaterThanOrEqual(31);
+  const noteDelay = stats(await jam<number[]>(miles.page, '[...jam.noteDelays]'));
+  evidence.noteDelayMs = noteDelay;
+  expect(noteDelay.median, 'median note delay').toBeLessThan(50);
+
+  // --- Miles's pointer shows on Nina's screen ---
+  await miles.page.mouse.move(640, 400);
+  await miles.page.mouse.move(660, 420);
+  await expect(nina.page.locator('.jam-cursor-name')).toHaveText('Miles');
+
+  // --- A pad Miles adds appears on Nina's sequencer and staff ---
+  const before = await lit(nina.page);
+  const empty = await miles.page.evaluate(() => [...document.querySelectorAll('.seq-pad')].findIndex(p => !p.hasAttribute('data-on') && !p.hasAttribute('data-tail')));
+  const edited = Date.now();
+  await pads(miles.page).nth(empty).click();
+  await expect(pads(nina.page).nth(empty)).toHaveAttribute('data-on', 'true');
+  evidence.padEditVisibleWithinMs = Date.now() - edited;
+  await expect(pads(nina.page).nth(empty)).toHaveAttribute('data-peer', 'true'); // Miles has it selected
+  expect(await lit(nina.page)).toEqual([...before, empty].sort((x, y) => x - y));
+  expect(await lit(miles.page)).toEqual(await lit(nina.page));
+  await expect(nina.page.getByText('Advanced editing · edited')).toBeVisible();
+  await nina.page.screenshot({ path: `${OUT}/03-pad-edit-and-cursor.png` });
+
+  // --- Transport: Nina presses Play, both loops run on the same clock ---
+  await nina.page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(miles.page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  await expect(miles.page.locator('.seq-pad[data-now]')).toHaveCount(1);
+  expect(await peak(miles.page, 500), 'the band plays for Miles').toBeGreaterThan(0.01);
+  await nina.page.waitForTimeout(2500);
+  evidence.playheadGapMs = await playheadGap(nina.page, miles.page);
+
+  // Miles turns the tempo up while it plays; Nina follows and they stay together.
+  const tempo = (page: Page) => page.getByRole('slider', { name: 'Tempo' });
+  const startTempo = Number(await tempo(nina.page).getAttribute('aria-valuenow'));
+  await tempo(miles.page).focus();
+  for (let i = 0; i < 12; i++) await miles.page.keyboard.press('ArrowUp');
+  await expect(tempo(nina.page)).toHaveAttribute('aria-valuenow', String(startTempo + 12));
+  await nina.page.waitForTimeout(2500);
+  evidence.playheadGapAfterTempoMs = await playheadGap(nina.page, miles.page);
+
+  // --- Ella joins late: she gets the edit, the tempo and the running loop ---
+  let ellaSocket: { page: WebSocketRoute; server: WebSocketRoute } | null = null;
+  let blocked = false;
+  const ella = await player(browser, 'Ella', ws => {
+    if (blocked) { void ws.close(); return; }
+    ellaSocket = { page: ws, server: ws.connectToServer() };
+  });
+  contexts.push(ella.context);
+  await ella.page.goto(invite);
+  await enter(ella.page);
+  await expect(ella.page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  await expect(tempo(ella.page)).toHaveAttribute('aria-valuenow', String(startTempo + 12));
+  expect(await lit(ella.page)).toEqual(await lit(nina.page));
+  await others(ella.page, ['Nina', 'Miles']);
+  await ella.page.waitForTimeout(2500);
+  evidence.lateJoinerPlayheadGapMs = await playheadGap(nina.page, ella.page);
+  await ella.page.screenshot({ path: `${OUT}/04-late-joiner.png` });
+
+  // --- Ella's connection drops; the room changes without her; she comes back current ---
+  blocked = true;
+  await ellaSocket!.page.close();
+  await ellaSocket!.server.close();
+  await expect(ella.page.locator('.jam-status')).toContainText('Reconnecting');
+  await others(nina.page, ['Miles']);
+  const second = await nina.page.evaluate(() => [...document.querySelectorAll('.seq-pad')].findIndex(p => !p.hasAttribute('data-on') && !p.hasAttribute('data-tail')));
+  await pads(nina.page).nth(second).click();
+  await expect(pads(miles.page).nth(second)).toHaveAttribute('data-on', 'true');
+  await expect(pads(ella.page).nth(second)).not.toHaveAttribute('data-on', 'true');
+  blocked = false;
+  await expect(ella.page.locator('.jam-status')).toContainText('Live');
+  await expect(pads(ella.page).nth(second)).toHaveAttribute('data-on', 'true');
+  await others(nina.page, ['Miles', 'Ella']);
+  await ella.page.waitForTimeout(2500);
+  evidence.afterReconnectPlayheadGapMs = await playheadGap(nina.page, ella.page);
+  evidence.driftSecondsVsRoomClock = {
+    nina: await jam<number | null>(nina.page, 'jam.drift()'),
+    miles: await jam<number | null>(miles.page, 'jam.drift()'),
+    ella: await jam<number | null>(ella.page, 'jam.drift()'),
+  };
+
+  // --- Anyone can stop it for everyone; leaving returns to the solo app ---
+  await ella.page.getByRole('button', { name: 'Stop', exact: true }).click();
+  for (const p of [nina, miles, ella]) {
+    await expect(p.page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+    await expect(p.page.locator('.seq-pad[data-now]')).toHaveCount(0);
+  }
+  await miles.page.getByRole('button', { name: 'Leave' }).click();
+  await expect(miles.page).not.toHaveURL(/room=/);
+  await expect(miles.page.getByRole('button', { name: 'Jam together' })).toBeVisible();
+  await others(nina.page, ['Ella']);
+
+  for (const gap of ['playheadGapMs', 'playheadGapAfterTempoMs', 'lateJoinerPlayheadGapMs', 'afterReconnectPlayheadGapMs'] as const) {
+    expect((evidence[gap] as { median: number }).median, gap).toBeLessThan(60);
+  }
+  for (const p of [nina, miles, ella]) expect(p.errors, `${p.name}: no uncaught errors`).toEqual([]);
+
+  const videos: Record<string, string> = {};
+  for (const p of [nina, miles, ella]) {
+    const video = p.page.video();
+    await p.context.close();
+    if (video) videos[p.name] = await video.path();
+  }
+  evidence.videos = videos;
+  await writeFile(`${OUT}/evidence.json`, JSON.stringify(evidence, null, 2));
+  await info.attach('evidence', { body: JSON.stringify(evidence, null, 2), contentType: 'application/json' });
+  console.log(JSON.stringify(evidence, null, 2));
+});
