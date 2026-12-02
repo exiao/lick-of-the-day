@@ -5,7 +5,7 @@ import type { Genre, Lick } from "../src/types/lick";
 import { FALLBACK_LICK } from "../functions/_shared/fallback";
 import { parseLickJSON, replyText } from "../functions/_shared/lick-json";
 import { checkLick, describeIssues } from "../functions/_shared/validate";
-import { LICK_MODEL, LICK_MAX_TOKENS } from "../functions/_shared/lick-config";
+import { FAST_LICK_MODEL, FAST_LICK_MAX_TOKENS } from "../functions/_shared/lick-config";
 
 const GENRES: Genre[] = ["jazz", "blues", "funk", "rnb", "bossa"];
 
@@ -51,8 +51,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const { system, user } = buildLickPrompt(genre, 4);
 
     const message = await client.messages.create({
-      model: LICK_MODEL,
-      max_tokens: LICK_MAX_TOKENS,
+      model: FAST_LICK_MODEL,
+      max_tokens: FAST_LICK_MAX_TOKENS,
       system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
       messages: [{ role: "user", content: user }],
     }, {

@@ -5,6 +5,7 @@ import {
   LICK_MODEL,
   LICK_MAX_TOKENS,
   LICK_THINKING,
+  LICK_TIMEOUT_MS,
   GROK_MODEL,
   GROK_MAX_TOKENS,
 } from "../../functions/_shared/lick-config";
@@ -120,6 +121,7 @@ async function generateWithHaiku(genre: Genre, apiKey: string, dayKey: string): 
 
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
+    signal: AbortSignal.timeout(LICK_TIMEOUT_MS),
     headers: {
       "Content-Type": "application/json",
       "x-api-key": apiKey,

@@ -3,7 +3,7 @@ import { FALLBACK_LICK } from "../_shared/fallback";
 import { validateNotes } from "../_shared/parse";
 import { parseLickJSON, replyText } from "../_shared/lick-json";
 import { checkLick, describeIssues } from "../_shared/validate";
-import { LICK_MODEL, LICK_MAX_TOKENS, LICK_THINKING } from "../_shared/lick-config";
+import { FAST_LICK_MODEL, FAST_LICK_MAX_TOKENS } from "../_shared/lick-config";
 import type { CoordinatorNamespace } from "../_shared/coordinator";
 
 interface Env {
@@ -71,9 +71,8 @@ async function generateAndCacheDailyLick(env: Env, dayKey: string): Promise<Reco
         "anthropic-beta": "prompt-caching-2024-07-31",
       },
       body: JSON.stringify({
-        model: LICK_MODEL,
-        max_tokens: LICK_MAX_TOKENS,
-        thinking: LICK_THINKING,
+        model: FAST_LICK_MODEL,
+        max_tokens: FAST_LICK_MAX_TOKENS,
         system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
         messages: [{ role: "user", content: user }],
       }),
@@ -130,9 +129,6 @@ async function releaseRefresh(env: Env, kvKey: string, token: string): Promise<v
   await requestCoordinator(env, `refresh:${kvKey}`, "/refresh/release", { headers: { "X-Lick-Lease-Token": token } });
 }
 
-// ponytail: runs under waitUntil, which ends about 30 s after the response, so a
-// slow generation can be cut off and retried on a later request. The cron is the
-// primary writer; give this path a faster model if it ever has to carry the load.
 async function refreshDailyLick(env: Env, kvKey: string, token: string): Promise<void> {
   try {
     const dayKey = kvKey.slice("daily:".length);
