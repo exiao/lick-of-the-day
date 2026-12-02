@@ -1,7 +1,8 @@
 import { buildLickPrompt } from "../_shared/prompt";
-import { extractJSON, validateNotes } from "../_shared/parse";
+import { validateNotes } from "../_shared/parse";
+import { parseLickJSON } from "../_shared/lick-json";
 import { checkLick, describeIssues } from "../_shared/validate";
-import { LICK_MODEL, LICK_MAX_TOKENS } from "../_shared/lick-config";
+import { LICK_MODEL, LICK_MAX_TOKENS, LICK_THINKING } from "../_shared/lick-config";
 import { SSE_HEADERS, sseData, sseDone, sseError, AnthropicSSEParser } from "../_shared/sse";
 import type { CoordinatorNamespace } from "../_shared/coordinator";
 
@@ -74,6 +75,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       body: JSON.stringify({
         model: LICK_MODEL,
         max_tokens: LICK_MAX_TOKENS,
+        thinking: LICK_THINKING,
         stream: true,
         system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
         messages: [{ role: "user", content: user }],
@@ -124,7 +126,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         }
         if (!completed) throw new Error("Anthropic stream ended before message_stop");
         // Validate the assembled JSON before declaring success.
-        const parsed = JSON.parse(extractJSON(assembled));
+        const parsed = parseLickJSON(assembled, requestedBars);
         const issues = checkLick(parsed, requestedBars);
         if (issues.fatal.length > 0 || issues.strict.length > 0) throw new Error(`Generated lick is unusable: ${describeIssues(issues)}`);
         validateNotes(parsed.notes, requestedBars);

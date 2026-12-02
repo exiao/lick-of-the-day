@@ -3,7 +3,8 @@ import Anthropic from "@anthropic-ai/sdk";
 import { buildLickPrompt } from "../functions/_shared/prompt";
 import type { Genre } from "../src/types/lick";
 import { LICK_MODEL, LICK_MAX_TOKENS } from "../functions/_shared/lick-config";
-import { extractJSON, validateNotes } from "../functions/_shared/parse";
+import { validateNotes } from "../functions/_shared/parse";
+import { parseLickJSON, replyText } from "../functions/_shared/lick-json";
 import { checkLick, describeIssues } from "../functions/_shared/validate";
 import { SSE_HEADERS, sseData, sseDone, sseError } from "../functions/_shared/sse";
 
@@ -92,9 +93,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       res.end();
       return;
     }
-    const text = finalMessage.content[0]?.type === "text" ? finalMessage.content[0].text : "";
     // Validate the assembled lick the same way Cloudflare does before success.
-    const parsed = JSON.parse(extractJSON(text));
+    const parsed = parseLickJSON(replyText(finalMessage.content), bars);
     const issues = checkLick(parsed, bars);
     if (issues.fatal.length > 0 || issues.strict.length > 0) throw new Error(`Generated lick is unusable: ${describeIssues(issues)}`);
     validateNotes(parsed.notes, bars);

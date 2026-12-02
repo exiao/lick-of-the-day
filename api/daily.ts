@@ -3,7 +3,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { buildLickPrompt } from "../functions/_shared/prompt";
 import type { Genre, Lick } from "../src/types/lick";
 import { FALLBACK_LICK } from "../functions/_shared/fallback";
-import { extractJSON } from "../functions/_shared/parse";
+import { parseLickJSON, replyText } from "../functions/_shared/lick-json";
 import { checkLick, describeIssues } from "../functions/_shared/validate";
 import { LICK_MODEL, LICK_MAX_TOKENS } from "../functions/_shared/lick-config";
 
@@ -59,11 +59,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       headers: { "anthropic-beta": "prompt-caching-2024-07-31" },
     });
 
-    const text = message.content[0].type === "text" ? message.content[0].text : "";
-    const parsed = JSON.parse(extractJSON(text));
+    const parsed = parseLickJSON(replyText(message.content), 4);
     const issues = checkLick(parsed, 4);
     if (issues.fatal.length > 0 || issues.strict.length > 0) throw new Error(`Generated lick is unusable: ${describeIssues(issues)}`);
-    const lick: Lick = { ...parsed, id: dayKey };
+    const lick = { ...parsed, id: dayKey } as unknown as Lick;
 
     if (dayKey !== getTodayKey()) res.setHeader("Cache-Control", "no-store");
     // The date key selects the UTC day; expired days are never served.
