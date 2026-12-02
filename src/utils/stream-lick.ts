@@ -1,6 +1,6 @@
 import type { Lick, Genre } from "../types/lick";
 import { extractClosedFields, type PartialLick } from "./partial-json";
-import { extractJSON } from "../../functions/_shared/parse";
+import { parseLickJSON } from "../../functions/_shared/lick-json";
 import { parseLick } from "./lick-validation";
 import { assertEventStream, errorFromResponse } from "./lick-errors";
 
@@ -83,11 +83,7 @@ export async function streamLick(
   if (errored) throw new Error(errored);
   if (!done) throw new Error("Stream ended before completion");
 
-  // Parse the same extracted JSON the server validated. The model may wrap the
-  // lick in ```json fences, which the server strips via extractJSON before
-  // sending `done`; do the same here so a fenced-but-valid response doesn't
-  // fail client-side and roll back the UI.
-  const parsed: unknown = JSON.parse(extractJSON(assembled));
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid lick response");
-  return parseLick({ ...parsed, id });
+  // Parse exactly as the server did before it sent `done` (fences stripped,
+  // ABC redrawn from the notes), so a lick the server passed is not refused here.
+  return parseLick({ ...parseLickJSON(assembled, bars), id });
 }

@@ -1,8 +1,9 @@
 import { buildLickPrompt } from "../_shared/prompt";
 import { FALLBACK_LICK } from "../_shared/fallback";
-import { extractJSON, validateNotes } from "../_shared/parse";
+import { validateNotes } from "../_shared/parse";
+import { parseLickJSON, replyText } from "../_shared/lick-json";
 import { checkLick, describeIssues } from "../_shared/validate";
-import { LICK_MODEL, LICK_MAX_TOKENS } from "../_shared/lick-config";
+import { FAST_LICK_MODEL, FAST_LICK_MAX_TOKENS } from "../_shared/lick-config";
 import type { CoordinatorNamespace } from "../_shared/coordinator";
 
 interface Env {
@@ -70,8 +71,8 @@ async function generateAndCacheDailyLick(env: Env, dayKey: string): Promise<Reco
         "anthropic-beta": "prompt-caching-2024-07-31",
       },
       body: JSON.stringify({
-        model: LICK_MODEL,
-        max_tokens: LICK_MAX_TOKENS,
+        model: FAST_LICK_MODEL,
+        max_tokens: FAST_LICK_MAX_TOKENS,
         system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
         messages: [{ role: "user", content: user }],
       }),
@@ -81,9 +82,8 @@ async function generateAndCacheDailyLick(env: Env, dayKey: string): Promise<Reco
       throw new Error(`Anthropic API error: ${res.status} ${await res.text()}`);
     }
 
-    const data = (await res.json()) as { content: { type: string; text: string }[] };
-    const rawText = data.content[0]?.type === "text" ? data.content[0].text : "";
-    const parsed = JSON.parse(extractJSON(rawText));
+    const data = (await res.json()) as { content: { type: string; text?: string }[] };
+    const parsed = parseLickJSON(replyText(data.content), 4);
     const issues = checkLick(parsed, 4);
     if (issues.fatal.length > 0 || issues.strict.length > 0) {
       throw new Error(`Generated lick is unusable: ${describeIssues(issues)}`);

@@ -1,9 +1,11 @@
 import { buildLickPrompt } from "../../functions/_shared/prompt";
-import { extractJSON } from "../../functions/_shared/parse";
+import { parseLickJSON, replyText } from "../../functions/_shared/lick-json";
 import { checkLick, describeIssues } from "../../functions/_shared/validate";
 import {
   LICK_MODEL,
   LICK_MAX_TOKENS,
+  LICK_THINKING,
+  LICK_TIMEOUT_MS,
   GROK_MODEL,
   GROK_MAX_TOKENS,
 } from "../../functions/_shared/lick-config";
@@ -119,6 +121,7 @@ async function generateWithHaiku(genre: Genre, apiKey: string, dayKey: string): 
 
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
+    signal: AbortSignal.timeout(LICK_TIMEOUT_MS),
     headers: {
       "Content-Type": "application/json",
       "x-api-key": apiKey,
@@ -128,6 +131,7 @@ async function generateWithHaiku(genre: Genre, apiKey: string, dayKey: string): 
     body: JSON.stringify({
       model: LICK_MODEL,
       max_tokens: LICK_MAX_TOKENS,
+      thinking: LICK_THINKING,
       system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
       messages: [{ role: "user", content: user }],
     }),
@@ -137,11 +141,10 @@ async function generateWithHaiku(genre: Genre, apiKey: string, dayKey: string): 
     throw new Error(`Anthropic API error: ${res.status} ${await res.text()}`);
   }
 
-  const data = (await res.json()) as { content: { type: string; text: string }[] };
-  const rawText = data.content[0]?.type === "text" ? data.content[0].text : "";
+  const data = (await res.json()) as { content: { type: string; text?: string }[] };
   // id goes LAST so the UTC-date key always wins over any id the model emitted
   // in its JSON (main's daily-cache keying depends on this).
-  return { ...JSON.parse(extractJSON(rawText)), id: dayKey };
+  return { ...parseLickJSON(replyText(data.content), 4), id: dayKey };
 }
 
 // Grok 4.5 via xAI's OpenAI-compatible chat/completions. Best musical quality
@@ -173,11 +176,10 @@ async function generateWithGrok(genre: Genre, apiKey: string, dayKey: string): P
 
   const data = (await res.json()) as { choices: { message: { content: string } }[] };
   const rawText = data.choices[0]?.message?.content ?? "";
-  const jsonString = extractJSON(rawText);
-  if (!jsonString) {
+  if (!rawText.trim()) {
     throw new Error("xAI API returned empty content that cannot be parsed as JSON.");
   }
-  return { ...JSON.parse(jsonString), id: dayKey };
+  return { ...parseLickJSON(rawText, 4), id: dayKey };
 }
 
 // Generate the daily lick: prefer grok for quality, then haiku (twice). Each
