@@ -1,0 +1,38 @@
+{
+ "v6-vamp-drums": {
+  "lick": "Late Night Vamp",
+  "mode": "drums",
+  "tempo": "84",
+  "swingBefore": "15",
+  "seconds": 0.318,
+  "bandOn": true,
+  "status": "An AI drummer is playing for this lick; the bass and comp follow the chords. Change the tempo or tap again to send it home.",
+  "swingAfter": "2",
+  "controls": {
+   "drumsDisabled": true,
+   "bassDisabled": false,
+   "compDisabled": false
+  },
+  "logs": [
+   "[band] take {\"kind\":\"drums\",\"asked\":84,\"heard\":84,\"offset\":1.4485714285714288,\"bars\":17,\"fit\":null,\"swingRatio\":0.5072954855183633}"
+  ]
+ },
+ "v6-jazz-drums": {
+  "lick": "Chromatic Doorway",
+  "mode": "drums",
+  "tempo": "132",
+  "swingBefore": "55",
+  "seconds": 0.216,
+  "bandOn": true,
+  "status": "An AI drummer is playing for this lick; the bass and comp follow the chords. Change the tempo or tap again to send it home.",
+  "swingAfter": "58",
+  "controls": {
+   "drumsDisabled": true,
+   "bassDisabled": false,
+   "compDisabled": false
+  },
+  "logs": [
+   "[band] take {\"kind\":\"drums\",\"asked\":132,\"heard\":132,\"offset\":0.4795454545454545,\"bars\":18,\"fit\":null,\"swingRatio\":0.6941159811330745}"
+  ]
+ }
+}
