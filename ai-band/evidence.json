@@ -1,0 +1,28 @@
+{
+ "lick": "Late Night Vamp",
+ "tempoBefore": "84",
+ "secondsToBandOnA": 7.532,
+ "secondsToBandOnB": 7.717,
+ "tempoWithBand": [
+  "84",
+  "84"
+ ],
+ "builtInBandDisabledOnB": true,
+ "shared": "debug hook present",
+ "playheadsLit": [
+  1,
+  1
+ ],
+ "afterTempoNudge": {
+  "tempo": [
+   "85",
+   "85"
+  ],
+  "bandOnB": " Call the band",
+  "drumsEnabledOnB": true
+ },
+ "errors": {
+  "a": [],
+  "b": []
+ }
+}
