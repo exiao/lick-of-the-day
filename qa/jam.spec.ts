@@ -283,8 +283,16 @@ test('multiplayer-jam-room', async ({ browser, request }, info) => {
   await expect(miles.page.getByRole('button', { name: 'Jam together' })).toBeVisible();
   await others(nina.page, ['Ella']);
 
+  // Sync is judged on each transport's distance from the room's clock, which is
+  // what the ear hears. The playhead gap is when two pages repaint a pad: on a
+  // busy CI runner that wanders by tens of ms, so it only guards against a gross
+  // desync (a client playing a different part of the loop).
+  for (const [name, seconds] of Object.entries(evidence.driftSecondsVsRoomClock as Record<string, number | null>)) {
+    expect(seconds, `${name}: transport is running on the room clock`).not.toBeNull();
+    expect(Math.abs(seconds!), `${name}: drift from the room clock (s)`).toBeLessThan(0.05);
+  }
   for (const gap of ['playheadGapMs', 'playheadGapAfterTempoMs', 'lateJoinerPlayheadGapMs', 'afterReconnectPlayheadGapMs'] as const) {
-    expect((evidence[gap] as { median: number }).median, gap).toBeLessThan(60);
+    expect((evidence[gap] as { median: number }).median, gap).toBeLessThan(250);
   }
   for (const p of [nina, miles, ella]) expect(p.errors, `${p.name}: no uncaught errors`).toEqual([]);
 
