@@ -36,6 +36,14 @@ describe("performLine", () => {
     for (const genre of ["jazz", "rnb", "blues"] as const) {
       const played = performLine(quick, genre);
       for (const i of [3, 4]) expect(played[i]!.lagBeats, `${genre} note ${i}`).toBeLessThanOrEqual(played[i + 1]!.lagBeats);
+      // The same across the loop point, and for a 16th after the off-beat of an 8th-note swing.
+      const loop: Note[] = [n("C4", "4n", "accent"), n("rest", "2n"), n("D4", "8n"), n("E4", "16n"), n("F4", "32n"), n("G4", "32n")];
+      const round = performLine(loop, genre);
+      expect(round[5]!.lagBeats, `${genre} seam`).toBeLessThanOrEqual(round[0]!.lagBeats);
+      expect(round[4]!.lagBeats).toBeLessThanOrEqual(round[5]!.lagBeats);
+      const sixteenth: Note[] = [n("C4", "8n."), n("D4", "16n"), n("E4", "4n", "accent"), n("rest", "2n")];
+      const late = performLine(sixteenth, genre, "8n");
+      expect(late[1]!.lagBeats, `${genre} 16th before an accent`).toBeLessThanOrEqual(late[2]!.lagBeats);
       // And never by more than a quarter of its own length.
       expect(played[6]!.lagBeats).toBeLessThanOrEqual(0.125 / 4 + 1e-9);
     }

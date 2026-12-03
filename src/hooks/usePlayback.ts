@@ -171,11 +171,20 @@ export function usePlayback(
       if (toneLoaded()) bedPlayerRef.current?.stop();
     }
   }, [liveBed]);
+  /** The bed (by id) whose audio is sounding. */
+  const soundingBedRef = useRef<string | null>(null);
+  const swingRef = useRef(swing);
+  const liveBedId = liveBed?.id ?? null;
   useEffect(() => {
+    swingRef.current = swing;
+    if (!toneLoaded()) return;
     // The band's swing takes over at the bar line where its audio starts (see
-    // playBed), so until then the built-in band keeps the swing it has.
-    if (toneLoaded()) getTone().getTransport().swing = bandSwing !== null && bedOnRef.current ? bandSwing : swing;
-  }, [bandSwing, swing]);
+    // playBed). Until then the swing in force stays: the knob's, or that of a
+    // take still sounding that this one is about to replace.
+    const sounding = bedOnRef.current ? soundingBedRef.current : null;
+    if (sounding !== null && liveBedId !== null && sounding !== liveBedId) return;
+    getTone().getTransport().swing = sounding !== null && bandSwing !== null ? bandSwing : swing;
+  }, [bandSwing, liveBedId, swing]);
   /** True while a full AI band is sounding: the app's bass and comp sit out. Drums-only beds leave them in. */
   const bandCovers = useCallback(() => bedOnRef.current && bedRef.current?.kind !== "drums", []);
   // Which instrument each held key went to, so the release reaches the same one
@@ -399,12 +408,13 @@ export function usePlayback(
 
     const chordPart = new Tone.Part(
       (time, hit: CompHit) => {
-        if (!chordsRef.current || bandCovers()) return;
-        // The top-of-form chord is not struck again if this window just played the push into it.
+        // The top-of-form chord is not struck again if this window just played the
+        // push into it. The note of that push is spent at the loop point either way.
+        const muted = !chordsRef.current || bandCovers();
         const ringing = seamPushRef.current;
         if (hit.step < 2) seamPushRef.current = false;
-        if (hit.tied && ringing) return;
-        if (hit.seamPush) seamPushRef.current = true;
+        if (hit.seamPush) seamPushRef.current = !muted;
+        if (muted || (hit.tied && ringing)) return;
         const beat = 60 / transport.bpm.value;
         // The low end belongs to the Bass toggle alone.
         // Its own piano, so a chord ending never lets go of a melody note or a held key on the same pitch.
@@ -491,8 +501,9 @@ export function usePlayback(
     try {
       player.start(time, from, Math.max(0.05, formSeconds - into));
       bedOnRef.current = true;
-      // From here the lick, bass and comp swing as the drummer does.
-      if (bed.swing !== null) Tone.getTransport().swing = bed.swing;
+      soundingBedRef.current = bed.id;
+      // From here the lick, bass and comp swing as this drummer does (or by the knob, if it could not be measured).
+      Tone.getTransport().swing = bed.swing ?? swingRef.current;
     } catch (err) {
       // Never let the band take the rest of this tick's notes down with it.
       console.warn("[band] could not start this pass:", err);

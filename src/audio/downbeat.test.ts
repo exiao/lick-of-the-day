@@ -77,6 +77,24 @@ describe("findDownbeat with even eighths", () => {
   });
 });
 
+/** A busier kit: sixteenth hats, a syncopated kick, snare on two and four. */
+function busy(bpm: number, seconds: number): Float32Array {
+  const out = new Float32Array(Math.round(seconds * SR));
+  const beat = 60 / bpm;
+  const hit = (at: number, hz: number, decay: number, gain: number) => {
+    const start = Math.round(at * SR);
+    for (let i = 0; i < SR * 0.12 && start + i < out.length; i++) out[start + i] += gain * Math.sin((2 * Math.PI * hz * i) / SR) * Math.exp(-i / (SR * decay));
+  };
+  for (let b = 0; 0.2 + b * beat < seconds; b++) {
+    const at = 0.2 + b * beat;
+    for (let q = 0; q < 4; q++) hit(at + (q * beat) / 4, 8000, 0.004, q === 0 ? 0.3 : 0.18);
+    if (b % 4 === 0 || b % 4 === 2) hit(at, 55, 0.05, 0.9);
+    if (b % 4 === 1) hit(at + (3 * beat) / 4, 55, 0.05, 0.6);
+    if (b % 2 === 1) hit(at, 1900, 0.02, 0.6);
+  }
+  return out;
+}
+
 describe("findTempo", () => {
   it("hears a take that came back a beat a minute slow, and leaves an on-tempo take alone", () => {
     expect(Math.abs(findTempo(loop(65, 0.4, 40), SR, 66)! - 65)).toBeLessThan(0.03);
@@ -90,9 +108,13 @@ describe("findTempo", () => {
     expect(Math.abs(findTempo(loop(95, 0.3, 40), SR, 100)! - 95)).toBeLessThan(0.1);
     // Outside the search altogether: no tempo in range holds from start to end,
     // so there is no answer, and never a small correction in the wrong direction.
-    for (const real of [91, 88, 112]) {
-      const heard = findTempo(loop(real, 0.3, 43), SR, 100);
-      expect(heard === null || Math.abs(100 / heard - 1) > 0.04, `${real} bpm heard as ${heard}`).toBe(true);
+    for (const kit of [loop, (bpm: number, _at: number, seconds: number) => busy(bpm, seconds)]) {
+      for (const real of [91, 90, 88, 86, 109, 112, 115]) {
+        const heard = findTempo(kit(real, 0.3, 43), SR, 100);
+        expect(heard === null || Math.abs(100 / heard - 1) > 0.04, `${real} bpm heard as ${heard}`).toBe(true);
+      }
     }
+    // The busier kit a little off is still heard for what it is.
+    expect(Math.abs(findTempo(busy(98.5, 43), SR, 100)! - 98.5)).toBeLessThan(0.05);
   });
 });

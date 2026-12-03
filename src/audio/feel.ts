@@ -127,14 +127,18 @@ export function performLine(notes: Note[], genre: Genre, grid: "8n" | "16n" = "8
     }
     return { lagBeats, velocity, soundBeats: held, attack, release };
   });
-  // A note quicker than a 16th never lags more than the note it leads into
-  // (round the loop too): under heavy swing the two can sit a few milliseconds
-  // apart, and a bigger lag on the first would put it after the second. (16ths
-  // and longer are safe as they are: off-beats lag less than the beats they lead to.)
-  for (let i = played.length - 1; i >= 0; i--) {
-    const here = played[i];
-    const next = played[(i + 1) % played.length];
-    if (here && next && played.length > 1 && durationToBeats(notes[i].duration) < 0.25) here.lagBeats = Math.min(here.lagBeats, next.lagBeats);
+  // Swing delays a note more the later it sits in its pair, up to the off-beat's
+  // own delay, so a note written after the off-beat can end up a few
+  // milliseconds before the next one. Such a note never lags more than the note
+  // it leads into (round the loop too), or the lag would put it after that note.
+  // Twice, so the last note sees the first note's final lag.
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = played.length - 1; i >= 0; i--) {
+      const here = played[i];
+      const next = played[(i + 1) % played.length];
+      const pos = (((onsets[i] % pair) + pair) % pair) / pair;
+      if (here && next && played.length > 1 && pos > 0.5 + 1e-6) here.lagBeats = Math.min(here.lagBeats, next.lagBeats);
+    }
   }
   return played;
 }

@@ -138,7 +138,7 @@ export function findTempo(samples: Float32Array, sampleRate: number, bpm: number
     const beat = 60 / tempo / (hop / sampleRate);
     let best = 0;
     let phase = 0;
-    if (to - from < beat * 8) return { best, phase, beat };
+    if (to - from < beat * 4) return { best, phase, beat };
     for (let p = 0; p < beat; p++) {
       let sum = 0;
       let count = 0;
@@ -152,13 +152,25 @@ export function findTempo(samples: Float32Array, sampleRate: number, bpm: number
     return { best, phase, beat };
   };
   const fit = (tempo: number) => grid(tempo).best;
-  // A tempo the take is really at puts the beat in the same place at the start and at the end.
+  // A tempo the take is really at keeps the beat in the same place all the way
+  // through: in each of six stretches the grid sits within 15 ms of where it sat
+  // in the one before, within 25 ms of the first, and fits about as well as it
+  // does overall. A wrong tempo lines up with some beats, here and there.
   const holds = (tempo: number) => {
-    const third = Math.floor(frames / 3);
-    const early = grid(tempo, 0, third);
-    const late = grid(tempo, frames - third, frames);
-    const apart = Math.abs(early.phase - late.phase);
-    return Math.min(apart, early.beat - apart) <= 5; // 25 ms
+    const windows = 6;
+    const size = Math.floor(frames / windows);
+    const whole = grid(tempo);
+    const apart = (a: number, b: number) => Math.min(Math.abs(a - b), whole.beat - Math.abs(a - b));
+    let first = -1;
+    let before = -1;
+    for (let w = 0; w < windows; w++) {
+      const here = grid(tempo, w * size, (w + 1) * size);
+      if (here.best < 0.6 * whole.best) return false;
+      if (before >= 0 && (apart(here.phase, before) > 3 || apart(here.phase, first) > 5)) return false;
+      if (first < 0) first = here.phase;
+      before = here.phase;
+    }
+    return true;
   };
   const asked = fit(bpm);
   let top = asked;
