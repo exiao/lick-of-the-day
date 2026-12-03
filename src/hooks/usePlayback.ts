@@ -3,6 +3,7 @@ import type * as Tone from "tone";
 import { getTone, toneLoaded } from "../utils/tone-loader";
 import { unlockAudio, audioFullyUnlocked } from "../utils/audio-unlock";
 import {
+  getCompSampler,
   getMasterChain,
   getPianoSampler,
   isSamplerReady,
@@ -21,7 +22,6 @@ import type { BedAudio } from "../audio/bed";
 
 // The comping hand sits a touch behind the beat, like the line it supports (in beats).
 const COMP_LAG_BEATS = 0.02;
-const COMP_SHAPE = { attack: 0.004, release: 0.25 };
 
 // Convert beat offset to Tone.js transport time string "bars:quarters:sixteenths"
 function beatsToTransportTime(beats: number, beatsPerBar: number): string {
@@ -95,6 +95,8 @@ interface UsePlaybackReturn {
   tempo: number;
   setTempo: (bpm: number) => void;
   swing: number;
+  /** The swing the AI band's drummer plays, in force instead of `swing` while the band is on (null otherwise). */
+  bandSwing: number | null;
   setSwing: (amount: number) => void;
   chordsEnabled: boolean;
   setChordsEnabled: (enabled: boolean) => void;
@@ -150,6 +152,11 @@ export function usePlayback(
   const grooveStyleRef = useRef(grooveStyle);
   // The bed is recorded at one tempo, so it only plays while the tempo matches.
   const liveBed = bed && bed.bpm === tempo ? bed : null;
+  // The drummer was heard swinging this much: the lick, bass and comp follow it, not the knob.
+  const bandSwing = liveBed?.swing ?? null;
+  useEffect(() => {
+    if (toneLoaded()) getTone().getTransport().swing = bandSwing ?? swing;
+  }, [bandSwing, swing]);
   const bedRef = useRef<BedAudio | null>(null);
   const bedPlayerRef = useRef<Tone.Player | null>(null);
   /** True once the bed is actually sounding: the built-in layers play until then. */
@@ -157,6 +164,8 @@ export function usePlayback(
   /** Passes of the form played so far (solo), or the room's beat clock (in a jam room). */
   const bedPassRef = useRef(0);
   const syncBeatsRef = useRef<(() => number) | null>(null);
+  /** Times the top of the form has come round since Play. */
+  const topsRef = useRef(0);
   useEffect(() => {
     bedRef.current = liveBed;
     if (!liveBed) {
@@ -374,16 +383,19 @@ export function usePlayback(
     const chordPart = new Tone.Part(
       (time, hit: CompHit) => {
         if (!chordsRef.current || bandCovers()) return;
+        if (hit.tied && topsRef.current > 1) return; // still ringing from the push before the loop point
         const beat = 60 / transport.bpm.value;
         // The low end belongs to the Bass toggle alone.
-        triggerMelody(hit.pitches, Math.max(0.08, beat * (hit.lengthSteps / 4) * 0.95), time + COMP_LAG_BEATS * beat, hit.velocity, COMP_SHAPE);
+        // Its own piano, so a chord ending never lets go of a melody note or a held key on the same pitch.
+        (isSamplerReady() ? getCompSampler() : getSynth())
+          .triggerAttackRelease(hit.pitches, Math.max(0.08, beat * (hit.lengthSteps / 4) * 0.95), time + COMP_LAG_BEATS * beat, hit.velocity);
       },
       buildComp(grooveStyleRef.current, chords, loopBeats / beatsPerBar, beatsPerBar)
         .map(h => ({ ...h, time: stepToTransportTime(h.step, beatsPerBar) })),
     );
     chordPart.start(0);
     chordPartRef.current = chordPart;
-  }, [form, triggerMelody, bandCovers]);
+  }, [form, getSynth, bandCovers]);
 
   // --- Groove: synthesized drums + a bass line that follows the changes ---
   const scheduleGroove = useCallback(() => {
@@ -440,7 +452,7 @@ export function usePlayback(
     const into = pos * bed.rate;
     const stretches = Math.max(1, Math.floor(bed.bars / (loopBeats / beatsPerBar)));
     let player = bedPlayerRef.current;
-    if (!player || player.buffer.get() !== bed.buffer) {
+    if (!player || player.buffer.get() !== bed.buffer || player.playbackRate !== bed.rate) {
       player?.dispose();
       player = new Tone.Player(bed.buffer).connect(getMasterChain());
       player.volume.value = BED_DB;
@@ -499,14 +511,16 @@ export function usePlayback(
     const bpm = sync?.tempo ?? tempo;
     transport.timeSignature = beatsPerBar;
     transport.bpm.value = bpm;
-    transport.swing = sync?.swing ?? swing;
+    transport.swing = bedRef.current?.swing ?? sync?.swing ?? swing;
 
     // Top of every pass: the band plays its next stretch. Scheduled before the
     // parts so it is on before the pass's first drum hit is decided. In a room the pass
     // comes from the shared clock, so every player hears the same bars.
     syncBeatsRef.current = sync?.beats ?? null;
     bedPassRef.current = 0;
+    topsRef.current = 0;
     transport.schedule((time) => {
+      topsRef.current++;
       const beats = syncBeatsRef.current;
       // The callback runs a moment before the bar line, hence the one-beat margin.
       playBed(time, beats ? Math.floor((beats() + 1) / loopBeats) : bedPassRef.current++);
@@ -627,8 +641,7 @@ export function usePlayback(
   }, []);
 
   const setSwing = useCallback((amount: number) => {
-    setSwingState(amount);
-    if (toneLoaded()) getTone().getTransport().swing = amount;
+    setSwingState(amount); // the effect above applies it, unless a band's drummer is setting the swing
   }, []);
 
   const setLoopEnabled = useCallback((enabled: boolean) => {
@@ -698,7 +711,7 @@ export function usePlayback(
 
   return {
     isPlaying, audioNotice, currentNoteIndex, currentBeat, play, playSynced, resync, pause, stop, noteOn, noteOff,
-    tempo, setTempo, swing, setSwing, chordsEnabled, setChordsEnabled: setChordsEnabledLive,
+    tempo, setTempo, swing, bandSwing, setSwing, chordsEnabled, setChordsEnabled: setChordsEnabledLive,
     loopEnabled, setLoopEnabled, clickEnabled, setClickEnabled,
     grooveStyle, setGrooveStyle, drumsEnabled, setDrumsEnabled, bassEnabled, setBassEnabled,
     steps: stepStore,

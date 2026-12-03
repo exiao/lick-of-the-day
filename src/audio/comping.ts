@@ -8,7 +8,14 @@ import type { Chord } from "../types/lick";
 import { chordRootPc, chordToneIntervals } from "../utils/chords";
 import type { GrooveStyle } from "./groove";
 
-export interface CompHit { step: number; lengthSteps: number; pitches: string[]; velocity: number }
+export interface CompHit {
+  step: number;
+  lengthSteps: number;
+  pitches: string[];
+  velocity: number;
+  /** This chord is already ringing from the push at the end of the loop: play it on the first pass only. */
+  tied?: boolean;
+}
 
 const FLAT_NAMES = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"];
 const name = (midi: number) => `${FLAT_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`;
@@ -22,11 +29,14 @@ const CENTRE = 57;
  * pianists call A and B. The bass has the root; the hand has the 3rd and 7th
  * plus the colour tones that belong to the chord.
  */
-function shapes(chord: string): number[][] {
-  const q = chord.replace(/^[A-G][b#]?/, "").replace(/\/.*$/, "");
+function shapes(symbol: string): number[][] {
+  // "Fdom7" is F7; a slash bass is the bass player's business.
+  const chord = symbol.replace(/\/.*$/, "").replace(/^([A-G][b#]?)dom/, "$1");
+  const q = chord.replace(/^[A-G][b#]?/, "");
   const tones = chordToneIntervals(chord);
   if (/^(m7b5|ø|-7b5|min7b5)/.test(q)) return [[3, 6, 10, 12], [10, 12, 15, 18]];
-  if (/^(dim|o)/.test(q)) return [[3, 6, 9, 12], [9, 12, 15, 18]];
+  if (/^(dim7|o7)/.test(q)) return [[3, 6, 9, 12], [9, 12, 15, 18]];
+  if (/^(dim|o)/.test(q)) return [[3, 6, 12], [6, 12, 15]]; // a diminished triad stays a triad
   if (/^(maj|M|Δ)/.test(q)) {
     return tones.length > 3 ? [[4, 7, 11, 14], [11, 14, 16, 19]] : [[4, 7, 9, 14], [9, 14, 16, 19]];
   }
@@ -127,6 +137,8 @@ export function buildComp(style: GrooveStyle, chords: Chord[], bars: number, bea
     const voicing = voicings[index];
     if (voicing) hits.push({ step, lengthSteps: Math.max(1, len), pitches: voicing.map(name), velocity: vel });
   };
+  /** Steps from a bar line to the first chord change inside that bar (or a whole bar). */
+  const clearAfter = (barLine: number) => (changes.find(c => c.step > barLine && c.step < barLine + stepsPerBar)?.step ?? barLine + stepsPerBar) - barLine;
   const rhythm = RHYTHMS[style];
   let pushed = -1; // the bar line a push is already holding a chord over
   for (let bar = 0; bar < bars; bar++) {
@@ -138,9 +150,9 @@ export function buildComp(style: GrooveStyle, chords: Chord[], bars: number, bea
       if (slot.push) {
         const target = (start + stepsPerBar) % total;
         // Only push into a different chord: an anticipation of the same chord is just clutter.
-        if (at(target) === at(step) && changes.length > 1) continue;
-        if (changes.length === 1) continue;
-        add(step, slot.len, slot.vel, at(target));
+        if (changes[at(target)].chord === changes[at(step)].chord) continue;
+        // Held over the bar line, but let go before the next bar's own change.
+        add(step, Math.min(slot.len, stepsPerBar - slot.pos + clearAfter(target)), slot.vel, at(target));
         pushed = target;
         continue;
       }
@@ -150,9 +162,11 @@ export function buildComp(style: GrooveStyle, chords: Chord[], bars: number, bea
   }
   // Every change is heard: add the chord where no hit lands on it or pushes into it.
   for (const [i, change] of changes.entries()) {
-    const covered = pushed === change.step && change.step === 0
-      || hits.some(h => (h.step >= change.step - 2 && h.step <= change.step + 1 && h.pitches.join() === (voicings[i]?.map(name).join() ?? "")));
+    const covered = hits.some(h => (h.step >= change.step - 2 && h.step <= change.step + 1 && h.pitches.join() === (voicings[i]?.map(name).join() ?? "")));
     if (!covered) add(change.step, Math.min(4, nextChange(change.step) - change.step), 0.34, i);
   }
+  // The last bar pushed into the top of the form: from the second pass on, the
+  // downbeat chord is already ringing and is not struck again.
+  if (pushed === 0) for (const h of hits) if (h.step === 0) h.tied = true;
   return hits.sort((x, y) => x.step - y.step);
 }

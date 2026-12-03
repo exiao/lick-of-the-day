@@ -33,9 +33,8 @@ import { GROOVE_STYLES, type GrooveStyle } from "./audio/groove";
 import { parseLick } from "./utils/lick-validation";
 import { unlockAudio } from "./utils/audio-unlock";
 import { callBand, loadBed, type BandMode } from "./audio/bed";
-import { swingAmount } from "./audio/listen";
 import { GROOVE_SWING_SUBDIVISION } from "./audio/groove";
-import { cleanBedRequest, type Bed } from "../functions/_shared/bed";
+import { bedChart, cleanBedRequest, type Bed } from "../functions/_shared/bed";
 
 const STUDIO_SETS: StudioSet[] = [
   { id: "soul", title: "R&B / soul set", blurb: "Syncopated call-and-response phrases that leave room for the groove.", licks: SOUL_LICKS },
@@ -146,8 +145,7 @@ function App() {
   // room's (everyone loads the same audio); on your own it is local state. ---
   const [soloBed, setSoloBed] = useState<{ lick: string; bed: Bed } | null>(null);
   const [bedBuffer, setBedBuffer] = useState<{ id: string; buffer: AudioBuffer } | null>(null);
-  // `straight`: the bed (by id) whose drummer played even eighths under a lick written to swing.
-  const [band, setBand] = useState<{ calling: boolean; error: string | null; failed: string | null; straight?: string }>({ calling: false, error: null, failed: null });
+  const [band, setBand] = useState<{ calling: boolean; error: string | null; failed: string | null }>({ calling: false, error: null, failed: null });
   const sharedBed: Bed | null = inRoom
     ? (roomSynced ? shared.bed ?? null : null)
     : soloBed?.lick === sourceLick.id ? soloBed.bed : null;
@@ -212,7 +210,7 @@ function App() {
 
   const bandTempo = playback.tempo;
   const bandRequest = useMemo(
-    () => cleanBedRequest({ genre: lick.genre, key: lick.key, tempo: Math.round(bandTempo), bars: lick.bars, chords: lick.chords }),
+    () => cleanBedRequest({ genre: lick.genre, key: lick.key, tempo: Math.round(bandTempo), bars: lick.bars, chords: bedChart(lick.chords, lick.bars) }),
     [lick.genre, lick.key, lick.bars, lick.chords, bandTempo],
   );
   const handleCallBand = useCallback(async () => {
@@ -221,29 +219,24 @@ function App() {
     const moved = () => here.current.lick !== asked.lick || here.current.room !== asked.room;
     setBand({ calling: true, error: null, failed: null });
     try {
-      const { buffer, swingRatio, ...take } = await callBand(bandRequest, BAND_MODE, GROOVE_SWING_SUBDIVISION[playback.grooveStyle]);
-      const info: Bed = { id: take.id, kind: take.kind, bpm: take.bpm, bars: take.bars, offset: take.offset, rate: take.rate };
-      // The line swings as hard as the band it was given: play the app's parts on the band's off-beats.
-      const swing = swingRatio === null ? undefined : swingAmount(swingRatio);
+      const { buffer, ...take } = await callBand(bandRequest, BAND_MODE, GROOVE_SWING_SUBDIVISION[playback.grooveStyle]);
+      const info: Bed = { id: take.id, kind: take.kind, bpm: take.bpm, bars: take.bars, offset: take.offset, rate: take.rate, swing: take.swing };
       if (moved()) {
         setBand({ calling: false, error: null, failed: null });
         return;
       }
       setBedBuffer({ id: info.id, buffer });
       // Named for the lick it was made for: a room that has moved on refuses it.
-      if (inRoom) jamSet(swing === undefined ? { bed: info } : { bed: info, swing }, sourceLick.id);
+      if (inRoom) jamSet({ bed: info }, sourceLick.id);
       else {
         setSoloBed({ lick: sourceLick.id, bed: info });
         setTempo(info.bpm);
-        if (swing !== undefined) setSwing(swing);
       }
-      // A swing lick over a drummer who came back playing straight: say so, the lick now plays straight too.
-      const straight = swing !== undefined && swing < 0.15 && (sourceLick.swing ?? 0) >= 0.3 ? info.id : undefined;
-      setBand({ calling: false, error: null, failed: null, straight });
+      setBand({ calling: false, error: null, failed: null });
     } catch (err) {
       setBand({ calling: false, failed: null, error: moved() ? null : err instanceof Error ? err.message : "The band could not make it. Try again." });
     }
-  }, [bandRequest, roomId, inRoom, jamSet, sourceLick.id, sourceLick.swing, setTempo, setSwing, playback.grooveStyle]);
+  }, [bandRequest, roomId, inRoom, jamSet, sourceLick.id, setTempo, playback.grooveStyle]);
   const handleDismissBand = useCallback(() => {
     if (inRoom) jamSet({ bed: null }, sourceLick.id);
     else setSoloBed(null);
@@ -633,7 +626,8 @@ function App() {
           tempo={playback.tempo}
           originalTempo={lick.tempo}
           onTempoChange={changeTempo}
-          swing={playback.swing}
+          swing={playback.bandSwing ?? playback.swing}
+          swingLocked={playback.bandSwing !== null}
           originalSwing={lick.swing ?? 0}
           onSwingChange={changeSwing}
           loopEnabled={inRoom || playback.loopEnabled}
@@ -660,7 +654,8 @@ function App() {
           bandKind={bedInfo?.kind ?? "band"}
           bandNote={band.error
             ?? (lick.timeSignature !== "4/4" || !bandRequest ? "The band plays 4/4 licks between 50 and 200 bpm."
-              : bedInfo && band.straight === bedInfo.id ? "This drummer played straight eighths, so the lick plays straight too. Send the band home and call it again for another take."
+              // A lick written to swing, over a drummer who came back playing even eighths.
+              : bedInfo?.swing != null && bedInfo.swing < 0.15 && (lick.swing ?? 0) >= 0.3 ? "This drummer played straight eighths, so the lick plays straight too. Send the band home and call it again for another take."
                 : null)}
           bandAvailable={lick.timeSignature === "4/4" && bandRequest !== null && !notesPending && (!inRoom || roomSynced)}
           onBandCall={handleCallBand}

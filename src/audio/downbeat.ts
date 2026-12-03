@@ -114,8 +114,10 @@ export function findDownbeat(samples: Float32Array, sampleRate: number, bpm: num
 /**
  * The tempo the music is really at, given the tempo it was asked for. The model
  * usually holds the tempo it is given, but a take can come back a beat or two
- * per minute off, which drifts audibly within a couple of bars. Searches 3%
- * either side; answers `bpm` itself unless another tempo fits clearly better.
+ * per minute off, which drifts audibly within a couple of bars. Searches 8%
+ * either side, wider than any correction the caller accepts, so a take that is
+ * far off is reported as far off instead of as the nearest tempo in range.
+ * Answers `bpm` itself unless another tempo fits clearly better.
  */
 export function findTempo(samples: Float32Array, sampleRate: number, bpm: number): number {
   const hop = Math.max(1, Math.round(sampleRate * FRAME_SECONDS));
@@ -144,17 +146,23 @@ export function findTempo(samples: Float32Array, sampleRate: number, bpm: number
   const asked = fit(bpm);
   let top = asked;
   let found = bpm;
+  const scores: number[] = [];
   const search = (centre: number, span: number, step: number) => {
     for (let d = -span; d <= span + 1e-9; d += step) {
       const tempo = centre * (1 + d);
       const score = fit(tempo);
+      scores.push(score);
       if (score > top) {
         top = score;
         found = tempo;
       }
     }
   };
-  search(bpm, 0.03, 0.001);
-  if (found !== bpm) search(found, 0.001, 0.0001);
+  search(bpm, 0.08, 0.001);
+  // A real tempo stands well clear of the others; a take with no tempo in range
+  // (or none at all) gives a ragged top that is not worth correcting towards.
+  const typical = [...scores].sort((a, b) => a - b)[scores.length >> 1];
+  if (found !== bpm && top >= 1.2 * typical) search(found, 0.001, 0.0001);
+  else found = bpm;
   return asked >= 0.95 * top ? bpm : found;
 }

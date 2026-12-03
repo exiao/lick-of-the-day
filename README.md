@@ -109,8 +109,11 @@ audio and each pass of the loop starts on the room's clock.
   lick's genre at its exact tempo. The browser checks the tempo it came back at
   (`findTempo`; a take a beat a minute off is played a touch faster or slower to
   land on the room's tempo), finds beat one (`src/audio/downbeat.ts`), and measures
-  where the drummer's off-beats fall (`measureSwing` in `src/audio/listen.ts`). The
-  lick, bass and comp then swing by that amount.
+  where the drummer's off-beats fall (`measureSwing` in `src/audio/listen.ts`). While
+  the bed plays, the lick, bass and comp swing by that amount and the swing knob is
+  locked; it returns to its own setting when the band goes home.
+- What a bed is (drums or full band) is read from its id, which only the endpoint
+  makes, so a player in a room cannot relabel one.
 - A full AI band (drums, bass and keys in one recording) does not follow a chord
   chart: told the exact chords, 0 of 9 measured takes played them. It is still
   there behind a trial switch, `?band=band` (kept only when `chordFit` hears the

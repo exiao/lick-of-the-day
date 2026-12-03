@@ -92,7 +92,8 @@ function chroma(x: Float32Array, rate: number, from: number, to: number, lowMidi
       s2 = s1;
       s1 = s;
     }
-    out[midi % 12] += s1 * s1 + s2 * s2 - coeff * s1 * s2;
+    // Per sample squared, so stretches of different lengths can be compared.
+    out[midi % 12] += (s1 * s1 + s2 * s2 - coeff * s1 * s2) / (n * n);
   }
   return out;
 }
@@ -149,6 +150,8 @@ export function chordFit(
           const all = mid.reduce((s, v) => s + v, 0);
           // The band is playing the other third (minor under a major chord, or the reverse).
           if (other > 2 * mine && other > 0.12 * all) match *= 0.3;
+          // No third to be heard (nothing above the bass, or nothing on that note): a bass alone does not make the chord.
+          else if (all < 0.005 * bass.reduce((s, v) => s + v, 0) || mine < 0.03 * all) match *= 0.5;
         }
         got += match * chord.beats;
         of += chord.beats;

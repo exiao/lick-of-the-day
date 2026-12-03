@@ -27,6 +27,10 @@ const SAMPLE_URLS: Record<string, string> = {
 
 let masterInput: Tone.Reverb | null = null;
 let sampler: Tone.Sampler | null = null;
+// A second piano on the same samples for the comping hand. Releasing a note on a
+// Tone.Sampler lets go of every sounding copy of that pitch, so with one piano a
+// comp chord ending would cut off a melody note or a held key on the same pitch.
+let compSampler: Tone.Sampler | null = null;
 let samplerLoaded = false;
 let samplerConnected = false;
 
@@ -55,15 +59,23 @@ export function getMasterChain(): Tone.Reverb {
 export function getPianoSampler(): Tone.Sampler {
   if (!sampler) {
     const Tone = getTone();
-    sampler = new Tone.Sampler({
+    const lead = sampler = new Tone.Sampler({ release: 1.2 });
+    const comp = compSampler = new Tone.Sampler({ attack: 0.004, release: 0.25 });
+    // The samples are downloaded and decoded once and shared by both pianos.
+    const buffers = new Tone.ToneAudioBuffers({
       urls: SAMPLE_URLS,
       baseUrl: SAMPLE_BASE_URL,
-      release: 1.2,
-      onload: () => { samplerLoaded = true; },
-      // If any sample fails to fetch (bad deploy, 404, offline), Tone's internal
-      // load promise rejects and onload never fires — playback silently stays on
-      // the synth fallback forever. Surface it so a broken samples deploy is
-      // diagnosable instead of an invisible "why does it still sound synthy".
+      onload: () => {
+        for (const note of Object.keys(SAMPLE_URLS)) {
+          lead.add(note as Tone.Unit.Note, buffers.get(note));
+          comp.add(note as Tone.Unit.Note, buffers.get(note));
+        }
+        samplerLoaded = true;
+      },
+      // If any sample fails to fetch (bad deploy, 404, offline), onload never
+      // fires and playback silently stays on the synth fallback forever. Surface
+      // it so a broken samples deploy is diagnosable instead of an invisible
+      // "why does it still sound synthy".
       onerror: (err: Error) => {
         console.warn("[piano-sampler] sample load failed; staying on synth fallback:", err);
       },
@@ -76,9 +88,16 @@ export function getPianoSampler(): Tone.Sampler {
   // time a note is triggered the context is running and this connect fires.
   if (!samplerConnected && getTone().getContext().state === "running") {
     sampler.connect(getMasterChain());
+    compSampler?.connect(getMasterChain());
     samplerConnected = true;
   }
   return sampler;
+}
+
+/** The comping hand's piano (same samples, its own notes). Ready when isSamplerReady(). */
+export function getCompSampler(): Tone.Sampler {
+  getPianoSampler();
+  return compSampler!;
 }
 
 /** Whether the sampler has finished loading its samples and will produce sound. */

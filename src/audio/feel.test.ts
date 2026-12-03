@@ -29,6 +29,13 @@ describe("performLine", () => {
     for (const p of performLine(line, "funk")) if (p) expect(p.lagBeats).toBeLessThan(0.012);
   });
 
+  it("barely moves a very short note, so it cannot land on the next one", () => {
+    const quick: Note[] = [n("C4", "16n"), n("D4", "16n"), n("E4", "16n"), n("F4", "16n")];
+    for (const genre of ["jazz", "rnb", "blues"] as const) {
+      for (const p of performLine(quick, genre)) expect(p!.lagBeats).toBeLessThanOrEqual(0.25 / 4 + 1e-9);
+    }
+  });
+
   it("swings the 16ths, not the 8ths, when the groove is a 16th pocket", () => {
     const sixteenths: Note[] = [n("C4", "16n"), n("D4", "16n"), n("E4", "16n"), n("F4", "16n"), n("G4", "4n")];
     const played = performLine(sixteenths, "rnb", "16n");

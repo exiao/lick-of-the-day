@@ -21,6 +21,12 @@ export interface Bed {
   offset: number;
   /** Playback speed that brings a take that came back slightly off-tempo onto `bpm` (1 when it is on). */
   rate: number;
+  /**
+   * The swing the drummer was heard playing (0 straight, 0.5 triplet, as the
+   * transport's swing amount), or null when it could not be measured. While the
+   * bed plays, everything swings by this instead of the swing knob.
+   */
+  swing: number | null;
 }
 
 /** A full band may be re-pitched by this much (7 cents) to fix its tempo; drums by 4%. */
@@ -28,19 +34,26 @@ export const MAX_RATE_SHIFT = { band: 0.004, drums: 0.04 } as const;
 
 export const BED_ID = /^[a-z0-9]{12,32}$/;
 export const bedUrl = (id: string) => `/api/bed/${id}`;
+/**
+ * What a bed is comes from its id, which only the server makes: a player in a
+ * room cannot pass a full band off as drums and have everyone's bass and comp
+ * play over it.
+ */
+export const bedKind = (id: string): BedKind => (id.startsWith("d") ? "drums" : "band");
 
 /** Keep a bed only if every field is well formed (it arrives from other players). */
 export function cleanBed(value: unknown): Bed | null | undefined {
   if (value === null) return null;
   if (!value || typeof value !== "object") return undefined;
-  const { id, kind = "band", bpm, bars, offset, rate = 1 } = value as Record<string, unknown>;
-  if (kind !== "band" && kind !== "drums") return undefined;
+  const { id, bpm, bars, offset, rate = 1, swing = null } = value as Record<string, unknown>;
   if (typeof id !== "string" || !BED_ID.test(id)) return undefined;
+  const kind = bedKind(id);
   if (!Number.isInteger(bpm) || (bpm as number) < 40 || (bpm as number) > 240) return undefined;
   if (!Number.isInteger(bars) || (bars as number) < 1 || (bars as number) > 64) return undefined;
   if (typeof offset !== "number" || !(offset >= 0 && offset <= 20)) return undefined;
   if (typeof rate !== "number" || !(Math.abs(rate - 1) <= MAX_RATE_SHIFT[kind])) return undefined;
-  return { id, kind, bpm: bpm as number, bars: bars as number, offset, rate };
+  if (swing !== null && (typeof swing !== "number" || !(swing >= 0 && swing <= 1))) return undefined;
+  return { id, kind, bpm: bpm as number, bars: bars as number, offset, rate, swing };
 }
 
 const STYLES: Record<string, string> = {
@@ -58,7 +71,19 @@ const DRUM_STYLES: Record<string, string> = {
   bossa: "a bossa nova drummer: straight eighth notes, soft cross-stick rim clicks, brushes, light shaker",
 };
 const KEY = /^([A-G])([b#]?)(m?)$/;
-const CHORD = /^([A-G])([b#]?)([A-Za-z0-9#+]{0,10})$/;
+// A chord symbol made only of the pieces chord symbols are made of, so no other words reach the prompt.
+const CHORD = /^([A-G])([b#]?)((?:maj|min|dim|aug|sus|add|alt|dom|m|M|b|#|\+|\d){0,8})$/;
+
+/**
+ * A lick's chart as the band endpoint accepts it: brackets and slash basses
+ * dropped ("C7(b9)" is "C7b9", "Cmaj7/G" is "Cmaj7"), and any chord it would
+ * refuse left out, so an unusual symbol never stops the band being called.
+ */
+export function bedChart(chords: BedChord[], bars: number): BedChord[] {
+  return chords
+    .map(c => ({ chord: c.chord.replace(/[()]/g, "").replace(/\/.*$/, ""), bar: c.bar, beat: c.beat }))
+    .filter(c => CHORD.test(c.chord) && Number.isInteger(c.bar) && c.bar >= 1 && c.bar <= bars && c.beat >= 1 && c.beat < 5 && (c.beat * 2) % 1 === 0);
+}
 
 /** One chord of the lick's chart, as the band is told it. */
 export interface BedChord { chord: string; bar: number; beat: number }
@@ -91,8 +116,9 @@ export function cleanBedRequest(value: unknown): BedRequest | null {
     if (!c || typeof c !== "object") return null;
     const { chord, bar, beat } = c as Record<string, unknown>;
     if (typeof chord !== "string" || !CHORD.test(chord)) return null;
-    if (!Number.isInteger(bar) || (bar as number) < 1 || (bar as number) > 8) return null;
-    if (typeof beat !== "number" || !(beat >= 1 && beat < 5)) return null;
+    // Inside the requested form, on a beat or the "and" of one.
+    if (!Number.isInteger(bar) || (bar as number) < 1 || (bar as number) > (typeof bars === "number" ? bars : 0)) return null;
+    if (typeof beat !== "number" || !(beat >= 1 && beat < 5) || (beat * 2) % 1 !== 0) return null;
     chart.push({ chord, bar: bar as number, beat });
   }
   if (typeof genre !== "string" || !Object.hasOwn(STYLES, genre)) return null;
@@ -125,7 +151,7 @@ export function chordWords(symbol: string): string {
   else if (/^dim/.test(q)) quality = "diminished 7";
   else if ((found = /^(maj|M)(\d*)(.*)$/.exec(q))) quality = `major ${found[2]}${alter(found[3])}`;
   else if ((found = /^(min|m)(\d*)(.*)$/.exec(q))) quality = `minor ${found[2]}${alter(found[3])}`;
-  else if ((found = /^(7|9|11|13)(.*)$/.exec(q))) quality = `dominant ${found[1]}${alter(found[2])}`;
+  else if ((found = /^(?:dom)?(7|9|11|13)(.*)$/.exec(q))) quality = `dominant ${found[1]}${alter(found[2])}`;
   else if ((found = /^6(.*)$/.exec(q))) quality = `major 6${alter(found[1])}`;
   else quality = `major${alter(q)}`;
   return `${m[1]}${flat(m[2])} ${quality}`.replace(/\s+/g, " ").trim();
@@ -142,7 +168,7 @@ export function bedPrompt({ genre, key, tempo, bars, kind, chords }: BedRequest)
   const [, letter, accidental, minor] = KEY.exec(key)!;
   const name = `${letter}${flat(accidental)} ${minor ? "minor" : "major"}`;
   const chart = chords.length === 0 ? "" : ` Chord progression, repeating every ${bars} bars: `
-    + chords.map(c => `bar ${c.bar}${c.beat > 1 ? ` beat ${Math.round(c.beat)}` : ""} ${chordWords(c.chord)}`).join(", ")
+    + chords.map(c => `bar ${c.bar}${c.beat > 1 ? (c.beat % 1 ? ` the and of beat ${Math.floor(c.beat)}` : ` beat ${c.beat}`) : ""} ${chordWords(c.chord)}`).join(", ")
     + ". The bass plays the root of each chord as it arrives, and the band plays no other chords.";
   return `Instrumental backing track for a soloist, ${STYLES[genre]}. ${tempo} BPM, 4/4, key of ${name}.${chart} `
     + `A steady groove that stays in that key, full band ${ALWAYS.replace("no vocals.", "no lead melody, no solo, no vocals.")}`;

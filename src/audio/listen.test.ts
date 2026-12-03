@@ -51,7 +51,7 @@ describe("measureSwing", () => {
 const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
 
 /** A band playing one chord per bar: bass on the root (walking off it after beat 2), a third and seventh above. */
-function band(bpm: number, bars: { root: number; third: 3 | 4 }[], offset: number, passes: number): Float32Array {
+function band(bpm: number, bars: { root: number; third: 3 | 4 }[], offset: number, passes: number, bassOnly = false): Float32Array {
   const bar = 240 / bpm;
   const out = new Float32Array(Math.round((offset + bars.length * passes * bar + 1) * SR));
   for (let b = 0; b < bars.length * passes; b++) {
@@ -60,8 +60,10 @@ function band(bpm: number, bars: { root: number; third: 3 | 4 }[], offset: numbe
     tone(out, at, bar / 2, hz(36 + root), 0.5);                 // root for two beats
     tone(out, at + bar / 2, bar / 4, hz(36 + ((root + 7) % 12)), 0.4); // then the fifth
     tone(out, at + (3 * bar) / 4, bar / 4, hz(36 + ((root + 2) % 12)), 0.4); // and a passing note
-    tone(out, at, bar, hz(60 + ((root + third) % 12)), 0.2);
-    tone(out, at, bar, hz(60 + ((root + 10) % 12)), 0.2);
+    if (!bassOnly) {
+      tone(out, at, bar, hz(60 + ((root + third) % 12)), 0.2);
+      tone(out, at, bar, hz(60 + ((root + 10) % 12)), 0.2);
+    }
     for (let q = 0; q < 4; q++) tone(out, at + (q * bar) / 4, 0.1, 55, 0.6, 0.03); // kick
   }
   return out;
@@ -81,6 +83,12 @@ describe("chordFit", () => {
 
   it("fails a band that plays F minor under F13", () => {
     const audio = band(84, [{ root: C, third: 3 }, { root: F, third: 3 }], 0.4, 6);
+    expect(chordFit(audio, SR, 84, 0.4, vamp, 16)!.score).toBeLessThan(0.75);
+  });
+
+  it("fails a bass playing the right roots with no chords above it", () => {
+    // Kept, it would mute the app's comp and leave the lick with no harmony at all.
+    const audio = band(84, [{ root: C, third: 3 }, { root: F, third: 4 }], 0.4, 6, true);
     expect(chordFit(audio, SR, 84, 0.4, vamp, 16)!.score).toBeLessThan(0.75);
   });
 

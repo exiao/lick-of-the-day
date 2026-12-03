@@ -2,17 +2,21 @@ import { createServer } from 'node:http';
 import { SOUL_LICKS } from '../src/utils/soul-licks';
 import { SSE_HEADERS, sseData, sseDone } from '../functions/_shared/sse';
 import { bedSeconds, cleanBedRequest, type BedRequest } from '../functions/_shared/bed';
-import { chordRootPc } from '../src/utils/chords';
+import { chordRootPc, chordToneIntervals } from '../src/utils/chords';
 
 // Only this loopback fixture accepts fault injection. No production flags.
 const injectHTML = process.env.QA_INJECT_HTML === '1';
 let dailyScenario = "healthy";
+// "wrong": the fixture's full band plays other chords than the chart it was asked for.
+let bandScenario = "follows";
 let generation = 0;
 
 // A stand-in for the AI band: a kick on beats one and three with eighth-note
 // hats at the asked tempo, beat one at 0.5 s, plus a steady 3 kHz pilot tone so
 // a test can tell this audio (and nothing else) is what reaches the speakers.
-const BED_ID = 'qafixturebed0000';
+// The first letter of a bed id says what it is (see bedKind).
+const bedId = (kind: string) => (kind === 'drums' ? 'dqafixturebed000' : 'bqafixturebed000');
+let bedIdNow = bedId('drums');
 let bedWav: Buffer | null = null;
 // Drums (kick and straight sixteenth hats) plus a 3 kHz pilot tone. A full band also plays
 // the root of each chord of the chart it was asked for, so the app's listener keeps it.
@@ -38,11 +42,20 @@ function fixtureBed(wanted: BedRequest): Buffer {
   }
   if (wanted.kind === 'band') {
     const form = wanted.bars * 4;
-    const roots = wanted.chords.map(c => ({ beat: (c.bar - 1) * 4 + (c.beat - 1), pc: chordRootPc(c.chord) ?? 0 })).sort((a, b) => a.beat - b.beat);
+    // A tritone away from every chord when the scenario says the band ignores the chart.
+    const off = bandScenario === 'wrong' ? 6 : 0;
+    const roots = wanted.chords.map(c => ({
+      beat: (c.bar - 1) * 4 + (c.beat - 1),
+      pc: ((chordRootPc(c.chord) ?? 0) + off) % 12,
+      third: chordToneIntervals(c.chord)[1] ?? 4,
+    })).sort((a, b) => a.beat - b.beat);
     for (let i = Math.round(0.5 * rate); i < pcm.length; i++) {
       const beatInForm = (((i / rate - 0.5) / beat) % form + form) % form;
       const root = roots.filter(r => r.beat <= beatInForm).pop() ?? roots[roots.length - 1];
-      if (root) pcm[i] += Math.round(32767 * 0.15 * Math.sin((2 * Math.PI * 440 * 2 ** ((36 + root.pc - 69) / 12) * i) / rate));
+      if (!root) continue;
+      // The root in the bass and the chord's third above middle C.
+      pcm[i] += Math.round(32767 * 0.15 * Math.sin((2 * Math.PI * 440 * 2 ** ((36 + root.pc - 69) / 12) * i) / rate));
+      pcm[i] += Math.round(32767 * 0.08 * Math.sin((2 * Math.PI * 440 * 2 ** ((60 + ((root.pc + root.third) % 12) - 69) / 12) * i) / rate));
     }
   }
   for (let i = 0; i < pcm.length; i++) pcm[i] += Math.round(32767 * 0.08 * Math.sin((2 * Math.PI * 3000 * i) / rate));
@@ -59,7 +72,9 @@ const server = createServer((req, res) => {
   if (path === '/__qa/health') {
     res.end('ready');
   } else if (path === '/__qa/scenario' && req.method === 'POST') {
-    dailyScenario = new URL(req.url || '/', 'http://127.0.0.1:4319').searchParams.get('daily') || 'healthy';
+    const asked = new URL(req.url || '/', 'http://127.0.0.1:4319').searchParams;
+    dailyScenario = asked.get('daily') || 'healthy';
+    bandScenario = asked.get('band') || 'follows';
     generation = 0;
     res.end('ready');
   } else if (path === '/api/daily' && req.method === 'GET') {
@@ -106,9 +121,10 @@ const server = createServer((req, res) => {
       }
       bedWav = fixtureBed(wanted);
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ id: BED_ID, bpm: wanted.tempo, kind: wanted.kind }));
+      bedIdNow = bedId(wanted.kind);
+      res.end(JSON.stringify({ id: bedIdNow, bpm: wanted.tempo, kind: wanted.kind }));
     });
-  } else if (path === `/api/bed/${BED_ID}` && req.method === 'GET' && bedWav) {
+  } else if (path === `/api/bed/${bedIdNow}` && req.method === 'GET' && bedWav) {
     res.writeHead(200, { 'Content-Type': 'audio/wav' });
     res.end(bedWav);
   } else {

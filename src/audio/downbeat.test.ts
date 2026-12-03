@@ -84,4 +84,12 @@ describe("findTempo", () => {
     expect(findTempo(loop(84, 0.3, 40), SR, 84)).toBe(84);
     expect(findTempo(new Float32Array(SR * 20), SR, 100)).toBe(100);
   });
+
+  it("reports a take that is far off as far off, never as a small correction", () => {
+    // 95 for 100 is beyond what playback may correct (4%): the caller must be able to see that.
+    expect(Math.abs(findTempo(loop(95, 0.3, 40), SR, 100) - 95)).toBeLessThan(0.1);
+    // Outside the search altogether: either left alone or still clearly out of range.
+    const far = findTempo(loop(88, 0.3, 40), SR, 100);
+    expect(far === 100 || Math.abs(100 / far - 1) > 0.04).toBe(true);
+  });
 });

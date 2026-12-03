@@ -73,7 +73,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const mp3 = (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0);
     if (!mp3) throw new Error("music model returned something that is not MP3 audio");
 
-    const id = crypto.randomUUID().replace(/-/g, "").slice(0, 20);
+    // The first letter says what was made (see bedKind): only this endpoint can mint a drums id.
+    const id = (wanted.kind === "drums" ? "d" : "b") + crypto.randomUUID().replace(/-/g, "").slice(0, 19);
     await env.LICK_STORE.put(`bed:${id}`, bytes, { expirationTtl: KEEP_SECONDS });
     return Response.json({ id, bpm: wanted.tempo, kind: wanted.kind });
   } catch (err) {

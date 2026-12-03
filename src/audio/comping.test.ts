@@ -41,6 +41,13 @@ describe("voiceLead", () => {
     expect(pcs(f13)).not.toContain(8);
   });
 
+  it("reads Fdom7 as F7, and keeps a diminished triad a triad", () => {
+    const [dom, dim, dim7] = voiceLead(["Fdom7", "Cdim", "Cdim7"]) as number[][];
+    expect(pcs(dom)).toEqual(expect.arrayContaining([9, 3])); // A and Eb
+    expect(pcs(dim).sort()).toEqual([0, 3, 6]);
+    expect(pcs(dim7)).toContain(9);
+  });
+
   it("lays out for a bar with no chord", () => {
     expect(voiceLead(["N.C.", "C7"])[0]).toBeNull();
   });
@@ -89,6 +96,22 @@ describe("buildComp", () => {
     // The Dm7 that starts the bar is let go before G7 arrives.
     const first = hits.find(h => h.step === 0)!;
     expect(first.lengthSteps).toBeLessThanOrEqual(8);
+  });
+
+  it("lets go of a pushed chord before the next bar changes chord", () => {
+    // Bar 3 is Dm7 for two beats, then G7: the push into Dm7 must not ring over the G7.
+    const chords: Chord[] = [{ chord: "Cmaj7", bar: 1, beat: 1 }, { chord: "A7", bar: 2, beat: 1 }, { chord: "Dm7", bar: 3, beat: 1 }, { chord: "G7", bar: 3, beat: 2 }, { chord: "Cmaj7", bar: 4, beat: 1 }];
+    const push = buildComp("pocket", chords, 4, 4).find(h => h.step === 30)!;
+    expect(push.step + push.lengthSteps).toBeLessThanOrEqual(36);
+  });
+
+  it("marks the downbeat chord as tied when the last bar pushes into the top of the form", () => {
+    const top = buildComp("swing", iiVI, 4, 4).filter(h => h.step === 0);
+    expect(top.length).toBeGreaterThan(0);
+    for (const h of top) expect(h.tied).toBe(true);
+    // No push across the seam when the form ends on the chord it starts on.
+    const still: Chord[] = [{ chord: "C7", bar: 1, beat: 1 }, { chord: "F7", bar: 2, beat: 1 }, { chord: "C7", bar: 3, beat: 1 }];
+    for (const h of buildComp("swing", still, 4, 4)) expect(h.tied).toBeUndefined();
   });
 
   it("has nothing to play without chords", () => {

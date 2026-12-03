@@ -1,10 +1,10 @@
 // Browser side of the AI band (see functions/_shared/bed.ts): ask for a bed,
 // load its audio, and find where beat one falls so it can loop under a lick.
-import { bedUrl, MAX_RATE_SHIFT, type Bed, type BedChord, type BedRequest } from "../../functions/_shared/bed";
+import { bedKind, bedUrl, MAX_RATE_SHIFT, type Bed, type BedChord, type BedRequest } from "../../functions/_shared/bed";
 import { getTone, loadTone } from "../utils/tone-loader";
 import { chordRootPc, chordToneIntervals } from "../utils/chords";
 import { findDownbeat, findTempo } from "./downbeat";
-import { chordFit, measureSwing, type ChartChord } from "./listen";
+import { chordFit, measureSwing, swingAmount, type ChartChord } from "./listen";
 
 /**
  * How the band is called. "drums": AI drums, and the app plays the bass and
@@ -52,8 +52,6 @@ export async function loadBed(bed: Bed): Promise<BedAudio> {
 
 /** What the band came back with, and what the listener heard in it. */
 export interface BandTake extends BedAudio {
-  /** Where the bed's off-beats fall (0.5 straight, 0.667 triplet), or null if it has none to measure. */
-  swingRatio: number | null;
   /** How well a full band followed the chart (0 to 1); null for drums. */
   fit: number | null;
 }
@@ -83,7 +81,9 @@ async function take(request: BedRequest, grid: "8n" | "16n"): Promise<BandTake> 
   if (bars < request.bars) throw new Error("The band's take was too short. Try again.");
   const swingRatio = measureSwing(samples, buffer.sampleRate, heard, offset, grid);
   console.info(`[band] take ${JSON.stringify({ kind: request.kind, asked: data.bpm, heard, offset, bars, fit, swingRatio })}`);
-  return { id: data.id, kind: request.kind, bpm: data.bpm, bars, offset: Math.round(offset * 1000) / 1000, rate, buffer, swingRatio, fit };
+  // The app's parts swing as hard as the drummer was heard to: its off-beats are where theirs go.
+  const swing = swingRatio === null ? null : Math.round(swingAmount(swingRatio) * 100) / 100;
+  return { id: data.id, kind: bedKind(data.id), bpm: data.bpm, bars, offset: Math.round(offset * 1000) / 1000, rate, swing, buffer, fit };
 }
 
 /**

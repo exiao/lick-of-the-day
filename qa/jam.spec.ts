@@ -320,15 +320,36 @@ test('multiplayer-jam-room', async ({ browser, request }, info) => {
 });
 
 // A full AI band is only kept when it plays the lick's changes; while it plays,
-// the app's bass and comp sit out as well. The fixture's band plays the chart's roots.
+// the app's bass and comp sit out as well. The fixture's band plays the chart's
+// roots and thirds, or (scenario band=wrong) every chord a tritone away.
 test('ai-full-band-follows-the-chart', async ({ browser, request }) => {
-  expect((await request.post('http://127.0.0.1:4319/__qa/scenario?daily=healthy')).ok()).toBe(true);
   const solo = await player(browser, 'Solo');
+  const band = solo.page.getByRole('button', { name: /AI band|Call the band/ });
+
+  // A band that ignores the chart is turned away, and the built-in band stays.
+  expect((await request.post('http://127.0.0.1:4319/__qa/scenario?daily=healthy&band=wrong')).ok()).toBe(true);
   await solo.page.goto('/?band=band');
   await readyLick(solo.page, EXPECTED.daily.title);
-  await solo.page.getByRole('button', { name: 'Call the band' }).click();
+  await band.click();
+  await expect(solo.page.getByText("The band did not follow this lick's changes. Try again.")).toBeVisible();
+  await expect(band).toHaveAttribute('aria-pressed', 'false');
+  for (const layer of ['Drums', 'Bass', 'Comp']) await expect(solo.page.getByRole('button', { name: layer })).toBeEnabled();
+
+  // A band that plays the chart is kept, and covers the drums, bass and comp.
+  expect((await request.post('http://127.0.0.1:4319/__qa/scenario?daily=healthy&band=follows')).ok()).toBe(true);
+  await band.click();
   await expect(solo.page.getByRole('button', { name: 'AI band', pressed: true })).toBeVisible();
   for (const layer of ['Drums', 'Bass', 'Comp']) await expect(solo.page.getByRole('button', { name: layer })).toBeDisabled();
+  await solo.page.getByRole('button', { name: 'Loop', exact: true }).click();
+  await solo.page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect.poll(() => pilot(solo.page, 3000, 400), { message: 'the band is heard' }).toBeGreaterThan(0.01);
+  // The app's bass and comp are silent under a full band, and come back when it goes home.
+  const underBand = await hiss(solo.page, 4000, LOW_END);
+  await band.click();
+  await expect(solo.page.getByRole('button', { name: 'Bass' })).toBeEnabled();
+  await expect.poll(() => pilot(solo.page, 3000, 400), { message: 'the band is gone' }).toBeLessThan(0.002);
+  const withoutBand = await hiss(solo.page, 4000, LOW_END);
+  expect(underBand, "the app's bass and comp sat out under the full band").toBeLessThan(withoutBand / 3);
   expect(solo.errors).toEqual([]);
   await solo.context.close();
 });
