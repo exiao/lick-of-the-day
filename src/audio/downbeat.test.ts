@@ -79,17 +79,20 @@ describe("findDownbeat with even eighths", () => {
 
 describe("findTempo", () => {
   it("hears a take that came back a beat a minute slow, and leaves an on-tempo take alone", () => {
-    expect(Math.abs(findTempo(loop(65, 0.4, 40), SR, 66) - 65)).toBeLessThan(0.03);
-    expect(Math.abs(findTempo(loop(121.5, 0.2, 40), SR, 120) - 121.5)).toBeLessThan(0.05);
+    expect(Math.abs(findTempo(loop(65, 0.4, 40), SR, 66)! - 65)).toBeLessThan(0.03);
+    expect(Math.abs(findTempo(loop(121.5, 0.2, 40), SR, 120)! - 121.5)).toBeLessThan(0.05);
     expect(findTempo(loop(84, 0.3, 40), SR, 84)).toBe(84);
     expect(findTempo(new Float32Array(SR * 20), SR, 100)).toBe(100);
   });
 
   it("reports a take that is far off as far off, never as a small correction", () => {
     // 95 for 100 is beyond what playback may correct (4%): the caller must be able to see that.
-    expect(Math.abs(findTempo(loop(95, 0.3, 40), SR, 100) - 95)).toBeLessThan(0.1);
-    // Outside the search altogether: either left alone or still clearly out of range.
-    const far = findTempo(loop(88, 0.3, 40), SR, 100);
-    expect(far === 100 || Math.abs(100 / far - 1) > 0.04).toBe(true);
+    expect(Math.abs(findTempo(loop(95, 0.3, 40), SR, 100)! - 95)).toBeLessThan(0.1);
+    // Outside the search altogether: no tempo in range holds from start to end,
+    // so there is no answer, and never a small correction in the wrong direction.
+    for (const real of [91, 88, 112]) {
+      const heard = findTempo(loop(real, 0.3, 43), SR, 100);
+      expect(heard === null || Math.abs(100 / heard - 1) > 0.04, `${real} bpm heard as ${heard}`).toBe(true);
+    }
   });
 });

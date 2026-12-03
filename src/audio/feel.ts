@@ -67,7 +67,7 @@ export function performLine(notes: Note[], genre: Genre, grid: "8n" | "16n" = "8
   const feel = FEEL[genre] ?? FEEL.jazz;
   const onsets = noteOnsets(notes);
   const pair = grid === "16n" ? 0.5 : 1; // beats in one strong + weak pair
-  return notes.map((note, i) => {
+  const played = notes.map((note, i): PlayedNote | null => {
     if (isRest(note)) return null;
     const articulation = note.articulation ?? "normal";
     const slot = durationToBeats(note.duration);
@@ -127,4 +127,14 @@ export function performLine(notes: Note[], genre: Genre, grid: "8n" | "16n" = "8
     }
     return { lagBeats, velocity, soundBeats: held, attack, release };
   });
+  // A note quicker than a 16th never lags more than the note it leads into
+  // (round the loop too): under heavy swing the two can sit a few milliseconds
+  // apart, and a bigger lag on the first would put it after the second. (16ths
+  // and longer are safe as they are: off-beats lag less than the beats they lead to.)
+  for (let i = played.length - 1; i >= 0; i--) {
+    const here = played[i];
+    const next = played[(i + 1) % played.length];
+    if (here && next && played.length > 1 && durationToBeats(notes[i].duration) < 0.25) here.lagBeats = Math.min(here.lagBeats, next.lagBeats);
+  }
+  return played;
 }

@@ -13,7 +13,9 @@ export interface CompHit {
   lengthSteps: number;
   pitches: string[];
   velocity: number;
-  /** This chord is already ringing from the push at the end of the loop: play it on the first pass only. */
+  /** The push at the end of the form into the chord at its top. */
+  seamPush?: boolean;
+  /** The chord at the top of the form that `seamPush` plays early: not struck again while that push is ringing. */
   tied?: boolean;
 }
 
@@ -167,6 +169,11 @@ export function buildComp(style: GrooveStyle, chords: Chord[], bars: number, bea
   }
   // The last bar pushed into the top of the form: from the second pass on, the
   // downbeat chord is already ringing and is not struck again.
-  if (pushed === 0) for (const h of hits) if (h.step === 0) h.tied = true;
+  if (pushed === 0) {
+    for (const h of hits) {
+      if (h.step === 0) h.tied = true;
+      if (h.step >= total - 2 && h.step + h.lengthSteps > total) h.seamPush = true;
+    }
+  }
   return hits.sort((x, y) => x.step - y.step);
 }

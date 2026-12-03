@@ -29,10 +29,15 @@ describe("performLine", () => {
     for (const p of performLine(line, "funk")) if (p) expect(p.lagBeats).toBeLessThan(0.012);
   });
 
-  it("barely moves a very short note, so it cannot land on the next one", () => {
-    const quick: Note[] = [n("C4", "16n"), n("D4", "16n"), n("E4", "16n"), n("F4", "16n")];
+  it("never lays a quick note back further than the note it leads into", () => {
+    // A 32nd just before the beat, then an accent on the beat (which speaks early):
+    // under heavy swing the two sit milliseconds apart, so the 32nd must not lag more.
+    const quick: Note[] = [n("C4", "8n."), n("D4", "16n"), n("rest", "8n."), n("E4", "32n"), n("F4", "32n"), n("G4", "4n", "accent"), n("A4", "32n"), n("rest", "8n."), n("rest", "16n")];
     for (const genre of ["jazz", "rnb", "blues"] as const) {
-      for (const p of performLine(quick, genre)) expect(p!.lagBeats).toBeLessThanOrEqual(0.25 / 4 + 1e-9);
+      const played = performLine(quick, genre);
+      for (const i of [3, 4]) expect(played[i]!.lagBeats, `${genre} note ${i}`).toBeLessThanOrEqual(played[i + 1]!.lagBeats);
+      // And never by more than a quarter of its own length.
+      expect(played[6]!.lagBeats).toBeLessThanOrEqual(0.125 / 4 + 1e-9);
     }
   });
 

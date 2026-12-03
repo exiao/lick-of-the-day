@@ -15,7 +15,7 @@ let generation = 0;
 // hats at the asked tempo, beat one at 0.5 s, plus a steady 3 kHz pilot tone so
 // a test can tell this audio (and nothing else) is what reaches the speakers.
 // The first letter of a bed id says what it is (see bedKind).
-const bedId = (kind: string) => (kind === 'drums' ? 'dqafixturebed000' : 'bqafixturebed000');
+const bedId = (kind: string) => (kind === 'drums' ? 'kqafixturebed000' : 'bqafixturebed000');
 let bedIdNow = bedId('drums');
 let bedWav: Buffer | null = null;
 // Drums (kick and straight sixteenth hats) plus a 3 kHz pilot tone. A full band also plays

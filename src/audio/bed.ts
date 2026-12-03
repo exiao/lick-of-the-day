@@ -64,6 +64,7 @@ async function take(request: BedRequest, grid: "8n" | "16n"): Promise<BandTake> 
   const samples = buffer.getChannelData(0);
   // The tempo the take is really at; the bed is played a touch faster or slower to land on the room's.
   const heard = findTempo(samples, buffer.sampleRate, data.bpm);
+  if (heard === null) throw new Error("The band did not hold the tempo. Try again.");
   const rate = Math.round((data.bpm / heard) * 1e5) / 1e5;
   if (Math.abs(rate - 1) > MAX_RATE_SHIFT[request.kind]) throw new Error("The band did not hold the tempo. Try again.");
   let offset = findDownbeat(samples, buffer.sampleRate, heard);
@@ -89,15 +90,21 @@ async function take(request: BedRequest, grid: "8n" | "16n"): Promise<BandTake> 
 /**
  * Ask the band for a new bed for this lick. Takes several seconds and costs
  * money (twice, when "auto" has to fall back to drums). `grid` is the
- * subdivision the lick's groove swings on.
+ * subdivision the lick's groove swings on. `wholeChart` says `request.chords`
+ * is the lick's complete chart: a full band is only judged against all of it.
  */
-export async function callBand(request: Omit<BedRequest, "kind">, mode: BandMode, grid: "8n" | "16n"): Promise<BandTake> {
+export async function callBand(request: Omit<BedRequest, "kind">, mode: BandMode, grid: "8n" | "16n", wholeChart: boolean): Promise<BandTake> {
   if (mode === "drums") return take({ ...request, kind: "drums" }, grid);
+  if (!wholeChart || request.chords.length === 0) {
+    // Some of the lick's chords cannot be put to the band, so its take could not be checked.
+    if (mode === "band") throw new Error("The full band cannot read this lick's chords.");
+    return take({ ...request, kind: "drums" }, grid);
+  }
   const band = await take({ ...request, kind: "band" }, grid).catch((err: unknown) => {
     if (mode === "band") throw err;
     return null; // "auto": a take that cannot be used falls back to drums like one that does not fit
   });
-  if (band && (request.chords.length === 0 || (band.fit !== null && band.fit >= FIT_NEEDED))) return band;
+  if (band && band.fit !== null && band.fit >= FIT_NEEDED) return band;
   if (mode === "band") throw new Error("The band did not follow this lick's changes. Try again.");
   return take({ ...request, kind: "drums" }, grid);
 }

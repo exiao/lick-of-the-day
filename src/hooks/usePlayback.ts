@@ -154,9 +154,6 @@ export function usePlayback(
   const liveBed = bed && bed.bpm === tempo ? bed : null;
   // The drummer was heard swinging this much: the lick, bass and comp follow it, not the knob.
   const bandSwing = liveBed?.swing ?? null;
-  useEffect(() => {
-    if (toneLoaded()) getTone().getTransport().swing = bandSwing ?? swing;
-  }, [bandSwing, swing]);
   const bedRef = useRef<BedAudio | null>(null);
   const bedPlayerRef = useRef<Tone.Player | null>(null);
   /** True once the bed is actually sounding: the built-in layers play until then. */
@@ -164,8 +161,9 @@ export function usePlayback(
   /** Passes of the form played so far (solo), or the room's beat clock (in a jam room). */
   const bedPassRef = useRef(0);
   const syncBeatsRef = useRef<(() => number) | null>(null);
-  /** Times the top of the form has come round since Play. */
-  const topsRef = useRef(0);
+  /** True while the comp's push over the loop point is ringing (it was actually played here). */
+  const seamPushRef = useRef(false);
+  const compSynthRef = useRef<Tone.PolySynth | null>(null);
   useEffect(() => {
     bedRef.current = liveBed;
     if (!liveBed) {
@@ -173,6 +171,11 @@ export function usePlayback(
       if (toneLoaded()) bedPlayerRef.current?.stop();
     }
   }, [liveBed]);
+  useEffect(() => {
+    // The band's swing takes over at the bar line where its audio starts (see
+    // playBed), so until then the built-in band keeps the swing it has.
+    if (toneLoaded()) getTone().getTransport().swing = bandSwing !== null && bedOnRef.current ? bandSwing : swing;
+  }, [bandSwing, swing]);
   /** True while a full AI band is sounding: the app's bass and comp sit out. Drums-only beds leave them in. */
   const bandCovers = useCallback(() => bedOnRef.current && bedRef.current?.kind !== "drums", []);
   // Which instrument each held key went to, so the release reaches the same one
@@ -208,6 +211,20 @@ export function usePlayback(
       synthRef.current.volume.value = -12;
     }
     return synthRef.current;
+  }, []);
+
+  // The comp's stand-in while the piano samples load: its own synth, so a chord
+  // ending never lets go of a key the player is holding on the same pitch.
+  const getCompSynth = useCallback(() => {
+    if (!compSynthRef.current) {
+      const T = getTone();
+      compSynthRef.current = new T.PolySynth(T.Synth, {
+        oscillator: { type: "triangle" },
+        envelope: { attack: 0.005, decay: 0.3, sustain: 0.2, release: 0.25 },
+      }).connect(getMasterChain());
+      compSynthRef.current.volume.value = -12;
+    }
+    return compSynthRef.current;
   }, []);
 
   const getClickSynth = useCallback(() => {
@@ -383,11 +400,15 @@ export function usePlayback(
     const chordPart = new Tone.Part(
       (time, hit: CompHit) => {
         if (!chordsRef.current || bandCovers()) return;
-        if (hit.tied && topsRef.current > 1) return; // still ringing from the push before the loop point
+        // The top-of-form chord is not struck again if this window just played the push into it.
+        const ringing = seamPushRef.current;
+        if (hit.step < 2) seamPushRef.current = false;
+        if (hit.tied && ringing) return;
+        if (hit.seamPush) seamPushRef.current = true;
         const beat = 60 / transport.bpm.value;
         // The low end belongs to the Bass toggle alone.
         // Its own piano, so a chord ending never lets go of a melody note or a held key on the same pitch.
-        (isSamplerReady() ? getCompSampler() : getSynth())
+        (isSamplerReady() ? getCompSampler() : getCompSynth())
           .triggerAttackRelease(hit.pitches, Math.max(0.08, beat * (hit.lengthSteps / 4) * 0.95), time + COMP_LAG_BEATS * beat, hit.velocity);
       },
       buildComp(grooveStyleRef.current, chords, loopBeats / beatsPerBar, beatsPerBar)
@@ -395,7 +416,7 @@ export function usePlayback(
     );
     chordPart.start(0);
     chordPartRef.current = chordPart;
-  }, [form, getSynth, bandCovers]);
+  }, [form, getCompSynth, bandCovers]);
 
   // --- Groove: synthesized drums + a bass line that follows the changes ---
   const scheduleGroove = useCallback(() => {
@@ -470,6 +491,8 @@ export function usePlayback(
     try {
       player.start(time, from, Math.max(0.05, formSeconds - into));
       bedOnRef.current = true;
+      // From here the lick, bass and comp swing as the drummer does.
+      if (bed.swing !== null) Tone.getTransport().swing = bed.swing;
     } catch (err) {
       // Never let the band take the rest of this tick's notes down with it.
       console.warn("[band] could not start this pass:", err);
@@ -518,9 +541,8 @@ export function usePlayback(
     // comes from the shared clock, so every player hears the same bars.
     syncBeatsRef.current = sync?.beats ?? null;
     bedPassRef.current = 0;
-    topsRef.current = 0;
+    seamPushRef.current = false;
     transport.schedule((time) => {
-      topsRef.current++;
       const beats = syncBeatsRef.current;
       // The callback runs a moment before the bar line, hence the one-beat margin.
       playBed(time, beats ? Math.floor((beats() + 1) / loopBeats) : bedPassRef.current++);
@@ -698,6 +720,8 @@ export function usePlayback(
       stop();
       synthRef.current?.dispose();
       synthRef.current = null;
+      compSynthRef.current?.dispose();
+      compSynthRef.current = null;
       clickSynthRef.current?.dispose();
       clickSynthRef.current = null;
       drumKitRef.current?.dispose();

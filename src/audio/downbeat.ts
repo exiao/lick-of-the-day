@@ -117,9 +117,12 @@ export function findDownbeat(samples: Float32Array, sampleRate: number, bpm: num
  * per minute off, which drifts audibly within a couple of bars. Searches 8%
  * either side, wider than any correction the caller accepts, so a take that is
  * far off is reported as far off instead of as the nearest tempo in range.
- * Answers `bpm` itself unless another tempo fits clearly better.
+ * Answers `bpm` itself unless another tempo fits clearly better, and null when
+ * another tempo fits better but does not hold from the start of the take to the
+ * end (the take is somewhere out of range, or has no steady tempo): such a take
+ * cannot be lined up at all.
  */
-export function findTempo(samples: Float32Array, sampleRate: number, bpm: number): number {
+export function findTempo(samples: Float32Array, sampleRate: number, bpm: number): number | null {
   const hop = Math.max(1, Math.round(sampleRate * FRAME_SECONDS));
   const frames = Math.min(Math.floor(samples.length / hop), Math.round(40 / FRAME_SECONDS));
   const energy = new Float64Array(frames);
@@ -130,18 +133,32 @@ export function findTempo(samples: Float32Array, sampleRate: number, bpm: number
   }
   const rise = energy.map((x, f) => (f === 0 ? 0 : Math.max(0, x - energy[f - 1])));
   const onsets = rise.map((x, f) => (x + (rise[f - 1] ?? 0) + (rise[f + 1] ?? 0)) / 3);
-  // How strongly onsets line up with a beat grid at this tempo, at its best phase.
-  const fit = (tempo: number) => {
+  // How strongly onsets between two frames line up with a beat grid at this tempo, and at which phase.
+  const grid = (tempo: number, from = 0, to = frames) => {
     const beat = 60 / tempo / (hop / sampleRate);
-    if (frames < beat * 8) return 0;
     let best = 0;
+    let phase = 0;
+    if (to - from < beat * 8) return { best, phase, beat };
     for (let p = 0; p < beat; p++) {
       let sum = 0;
       let count = 0;
-      for (let at = p; at < frames; at += beat, count++) sum += onsets[Math.min(frames - 1, Math.round(at))];
-      best = Math.max(best, sum / count);
+      // Phases are counted from frame 0 whatever stretch is looked at, so two stretches can be compared.
+      for (let at = p + Math.ceil((from - p) / beat) * beat; at < to; at += beat, count++) sum += onsets[Math.min(frames - 1, Math.round(at))];
+      if (count > 0 && sum / count > best) {
+        best = sum / count;
+        phase = p;
+      }
     }
-    return best;
+    return { best, phase, beat };
+  };
+  const fit = (tempo: number) => grid(tempo).best;
+  // A tempo the take is really at puts the beat in the same place at the start and at the end.
+  const holds = (tempo: number) => {
+    const third = Math.floor(frames / 3);
+    const early = grid(tempo, 0, third);
+    const late = grid(tempo, frames - third, frames);
+    const apart = Math.abs(early.phase - late.phase);
+    return Math.min(apart, early.beat - apart) <= 5; // 25 ms
   };
   const asked = fit(bpm);
   let top = asked;
@@ -162,7 +179,8 @@ export function findTempo(samples: Float32Array, sampleRate: number, bpm: number
   // A real tempo stands well clear of the others; a take with no tempo in range
   // (or none at all) gives a ragged top that is not worth correcting towards.
   const typical = [...scores].sort((a, b) => a - b)[scores.length >> 1];
-  if (found !== bpm && top >= 1.2 * typical) search(found, 0.001, 0.0001);
-  else found = bpm;
-  return asked >= 0.95 * top ? bpm : found;
+  if (asked >= 0.95 * top) return bpm;
+  if (found === bpm || top < 1.2 * typical) return bpm; // nothing stands out: trust what was asked for
+  search(found, 0.001, 0.0001);
+  return holds(found) ? found : null;
 }

@@ -99,16 +99,18 @@ describe("buildComp", () => {
   });
 
   it("lets go of a pushed chord before the next bar changes chord", () => {
-    // Bar 3 is Dm7 for two beats, then G7: the push into Dm7 must not ring over the G7.
-    const chords: Chord[] = [{ chord: "Cmaj7", bar: 1, beat: 1 }, { chord: "A7", bar: 2, beat: 1 }, { chord: "Dm7", bar: 3, beat: 1 }, { chord: "G7", bar: 3, beat: 2 }, { chord: "Cmaj7", bar: 4, beat: 1 }];
+    // Bar 3 is Dm7 for half a beat, then G7: the push into Dm7 must not ring over the G7.
+    const chords: Chord[] = [{ chord: "Cmaj7", bar: 1, beat: 1 }, { chord: "A7", bar: 2, beat: 1 }, { chord: "Dm7", bar: 3, beat: 1 }, { chord: "G7", bar: 3, beat: 1.5 }, { chord: "Cmaj7", bar: 4, beat: 1 }];
     const push = buildComp("pocket", chords, 4, 4).find(h => h.step === 30)!;
-    expect(push.step + push.lengthSteps).toBeLessThanOrEqual(36);
+    expect(push.step + push.lengthSteps).toBe(34);
   });
 
   it("marks the downbeat chord as tied when the last bar pushes into the top of the form", () => {
     const top = buildComp("swing", iiVI, 4, 4).filter(h => h.step === 0);
     expect(top.length).toBeGreaterThan(0);
     for (const h of top) expect(h.tied).toBe(true);
+    // The push that plays it early is the one hit that crosses the loop point.
+    expect(buildComp("swing", iiVI, 4, 4).filter(h => h.seamPush).map(h => h.step)).toEqual([62]);
     // No push across the seam when the form ends on the chord it starts on.
     const still: Chord[] = [{ chord: "C7", bar: 1, beat: 1 }, { chord: "F7", bar: 2, beat: 1 }, { chord: "C7", bar: 3, beat: 1 }];
     for (const h of buildComp("swing", still, 4, 4)) expect(h.tied).toBeUndefined();

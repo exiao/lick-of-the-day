@@ -3,7 +3,7 @@ import { bedChart, bedPrompt, bedSeconds, chordWords, cleanBed, cleanBedRequest,
 import { applyPatch, cleanPatch, emptyShared, type JamShared } from "./jam";
 
 const bed = { id: "b1b2c3d4e5f6a7b8c9d0", kind: "band" as const, bpm: 90, bars: 16, offset: 0.42, rate: 1, swing: null };
-const drums = { ...bed, id: "d1b2c3d4e5f6a7b8c9d0", kind: "drums" as const };
+const drums = { ...bed, id: "k1b2c3d4e5f6a7b8c9d0", kind: "drums" as const };
 const ask = (over: Partial<BedRequest> = {}): BedRequest => ({ genre: "blues", key: "Bb", tempo: 90, bars: 4, kind: "band", chords: [], ...over });
 
 describe("band bed requests", () => {
@@ -78,6 +78,8 @@ describe("a bed shared in a jam room", () => {
     expect(cleanBed(bed)).toEqual(bed);
     expect(cleanBed(drums)).toEqual(drums);
     expect(cleanBed({ id: bed.id, bpm: 90, bars: 16, offset: 0.42 })).toEqual(bed);
+    // An id made before beds had kinds is plain hex, and stays a full band even if it starts with "d".
+    expect(cleanBed({ ...bed, id: "d1b2c3d4e5f6a7b8c9d0" })).toMatchObject({ kind: "band" });
     // What a bed is comes from the id the server made: a player cannot relabel a
     // full band as drums and have everyone's bass and comp play over it.
     expect(cleanBed({ ...bed, kind: "drums" })).toEqual(bed);

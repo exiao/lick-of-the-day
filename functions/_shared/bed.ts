@@ -37,9 +37,10 @@ export const bedUrl = (id: string) => `/api/bed/${id}`;
 /**
  * What a bed is comes from its id, which only the server makes: a player in a
  * room cannot pass a full band off as drums and have everyone's bass and comp
- * play over it.
+ * play over it. Drum ids start with "k" (kit); every other id, including the
+ * plain hex ids made before beds had kinds, is a full band.
  */
-export const bedKind = (id: string): BedKind => (id.startsWith("d") ? "drums" : "band");
+export const bedKind = (id: string): BedKind => (id.startsWith("k") ? "drums" : "band");
 
 /** Keep a bed only if every field is well formed (it arrives from other players). */
 export function cleanBed(value: unknown): Bed | null | undefined {

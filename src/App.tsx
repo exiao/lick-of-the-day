@@ -219,7 +219,7 @@ function App() {
     const moved = () => here.current.lick !== asked.lick || here.current.room !== asked.room;
     setBand({ calling: true, error: null, failed: null });
     try {
-      const { buffer, ...take } = await callBand(bandRequest, BAND_MODE, GROOVE_SWING_SUBDIVISION[playback.grooveStyle]);
+      const { buffer, ...take } = await callBand(bandRequest, BAND_MODE, GROOVE_SWING_SUBDIVISION[playback.grooveStyle], bandRequest.chords.length === lick.chords.length);
       const info: Bed = { id: take.id, kind: take.kind, bpm: take.bpm, bars: take.bars, offset: take.offset, rate: take.rate, swing: take.swing };
       if (moved()) {
         setBand({ calling: false, error: null, failed: null });
@@ -236,7 +236,7 @@ function App() {
     } catch (err) {
       setBand({ calling: false, failed: null, error: moved() ? null : err instanceof Error ? err.message : "The band could not make it. Try again." });
     }
-  }, [bandRequest, roomId, inRoom, jamSet, sourceLick.id, setTempo, playback.grooveStyle]);
+  }, [bandRequest, roomId, inRoom, jamSet, sourceLick.id, lick.chords.length, setTempo, playback.grooveStyle]);
   const handleDismissBand = useCallback(() => {
     if (inRoom) jamSet({ bed: null }, sourceLick.id);
     else setSoloBed(null);
