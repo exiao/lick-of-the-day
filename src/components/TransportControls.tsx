@@ -11,6 +11,8 @@ interface TransportControlsProps {
   originalTempo: number;
   onTempoChange: (bpm: number) => void;
   swing: number;
+  /** The AI band's drummer sets the swing while it plays. */
+  swingLocked: boolean;
   originalSwing: number;
   onSwingChange: (amount: number) => void;
   loopEnabled: boolean;
@@ -42,6 +44,7 @@ export const TransportControls = memo(function TransportControls({
   originalTempo,
   onTempoChange,
   swing,
+  swingLocked,
   originalSwing,
   onSwingChange,
   loopEnabled,
@@ -91,6 +94,7 @@ export const TransportControls = memo(function TransportControls({
           defaultValue={Math.round(originalSwing * 100)}
           onChange={v => onSwingChange(v / 100)}
           format={v => (v === 0 ? "Straight" : `${v}%`)}
+          disabled={swingLocked ? "The band's drummer sets the swing while it plays." : undefined}
         />
       </div>
 

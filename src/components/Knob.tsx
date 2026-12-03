@@ -11,13 +11,17 @@ interface KnobProps {
   onChange: (value: number) => void;
   format: (value: number) => string;
   size?: number;
+  /** Set to say why the knob cannot be turned right now; it then shows its value and ignores input. */
+  disabled?: string;
 }
 
 // 270° sweep, -135° (min) to +135° (max). The arc path is a circle with
 // pathLength=100, rotated so dash offset 0 sits at the min position.
 const SWEEP = 270;
+const ignore = () => {};
 
-export function Knob({ label, value, min, max, step = 1, defaultValue, onChange, format, size = 76 }: KnobProps) {
+export function Knob({ label, value, min, max, step = 1, defaultValue, onChange: change, format, size = 76, disabled }: KnobProps) {
+  const onChange = disabled ? ignore : change;
   const ref = useRef<HTMLDivElement>(null);
   const drag = useRef<{ y: number; v: number } | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -90,7 +94,7 @@ export function Knob({ label, value, min, max, step = 1, defaultValue, onChange,
       <div
         ref={ref}
         className="knob"
-        style={{ "--knob-size": `${size}px`, "--rot": `${-135 + SWEEP * n}deg` } as React.CSSProperties}
+        style={{ "--knob-size": `${size}px`, "--rot": `${-135 + SWEEP * n}deg`, opacity: disabled ? 0.6 : undefined } as React.CSSProperties}
         role="slider"
         tabIndex={0}
         aria-label={label}
@@ -99,7 +103,8 @@ export function Knob({ label, value, min, max, step = 1, defaultValue, onChange,
         aria-valuenow={value}
         aria-valuetext={valueText}
         data-dragging={dragging}
-        title={`${label}: drag, scroll or use arrow keys. Double-click to reset.`}
+        title={disabled ?? `${label}: drag, scroll or use arrow keys. Double-click to reset.`}
+        aria-disabled={disabled ? true : undefined}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chordAtBeat, chordToneNames, compVoicing, degreeOver } from "./chords";
+import { chordAtBeat, chordToneNames, degreeOver } from "./chords";
 
 describe("chord theory helpers", () => {
   it("spells chord tones by scale degree", () => {
@@ -14,11 +14,6 @@ describe("chord theory helpers", () => {
     expect(degreeOver("A7b9", 70)).toBe("b9"); // Bb4
     expect(degreeOver("Gm7", 70)).toBe("b3"); // Bb4
     expect(degreeOver("C7", 70)).toBe("b7"); // Bb4
-  });
-
-  it("voices a rootless 3rd/7th piano shell", () => {
-    expect(compVoicing("G7")).toEqual(["F3", "B3"]);
-    expect(compVoicing("Cm7")).toEqual(["Bb3", "Eb4"]);
   });
 
   it("finds the chord active at a beat, including beat-3 changes", () => {

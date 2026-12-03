@@ -93,6 +93,59 @@ async function playheadGap(a: Page, b: Page) {
   return { median: gaps[Math.floor(gaps.length / 2)], max: gaps[gaps.length - 1], steps: gaps.length };
 }
 
+/** How strongly one frequency sounds in this page's audio output over `ms` (0 = absent). */
+const pilot = (page: Page, hz: number, ms: number) => page.evaluate(async ([f, duration]) => {
+  const tap = (window as unknown as { __tap?: AnalyserNode }).__tap;
+  if (!tap) return 0;
+  const samples = new Float32Array(2048);
+  const w = (2 * Math.PI * f) / tap.context.sampleRate;
+  let best = 0;
+  const end = performance.now() + duration;
+  while (performance.now() < end) {
+    tap.getFloatTimeDomainData(samples);
+    let re = 0;
+    let im = 0;
+    for (let i = 0; i < samples.length; i++) { re += samples[i] * Math.cos(w * i); im += samples[i] * Math.sin(w * i); }
+    best = Math.max(best, (2 * Math.hypot(re, im)) / samples.length);
+    await new Promise(r => setTimeout(r, 20));
+  }
+  return best;
+}, [hz, ms] as const);
+
+// Bands of this page's output. Between 7 and 9 kHz only the built-in kit's snare
+// and hats sound (the piano, the bass and the fixture bed have next to nothing
+// there); C3 to G3 carries the bass's harmonics and the comp's lower voices, below
+// the melody and clear of the fixture's kick.
+const HATS = [7000, 7500, 8000, 8500, 9000];
+const LOW_END = [131, 139, 147, 156, 165, 175, 185, 196];
+/** Average level of this page's output at `band` over `ms`. */
+const hiss = (page: Page, ms: number, band: number[]) => page.evaluate(async ([duration, band]) => {
+  const tap = (window as unknown as { __tap?: AnalyserNode }).__tap;
+  if (!tap) return 0;
+  const samples = new Float32Array(2048);
+  let total = 0;
+  let frames = 0;
+  const end = performance.now() + duration;
+  while (performance.now() < end) {
+    tap.getFloatTimeDomainData(samples);
+    for (const hz of band) {
+      const w = (2 * Math.PI * hz) / tap.context.sampleRate;
+      let re = 0;
+      let im = 0;
+      // Hann-windowed, so loud piano notes far below do not leak into the band.
+      for (let i = 0; i < samples.length; i++) {
+        const v = samples[i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (samples.length - 1)));
+        re += v * Math.cos(w * i);
+        im += v * Math.sin(w * i);
+      }
+      total += Math.hypot(re, im) / samples.length;
+    }
+    frames++;
+    await new Promise(r => setTimeout(r, 12));
+  }
+  return total / Math.max(1, frames);
+}, [ms, band] as const);
+
 const stats = (values: number[]) => {
   const sorted = [...values].sort((x, y) => x - y);
   return { n: sorted.length, min: sorted[0], median: sorted[Math.floor(sorted.length / 2)], max: sorted[sorted.length - 1] };
@@ -241,8 +294,16 @@ test('multiplayer-jam-room', async ({ browser, request }, info) => {
   await expect(miles.page.getByRole('button', { name: 'Jam together' })).toBeVisible();
   await others(nina.page, ['Ella']);
 
+  // Sync is judged on each transport's distance from the room's clock, which is
+  // what the ear hears. The playhead gap is when two pages repaint a pad: on a
+  // busy CI runner that wanders by tens of ms, so it only guards against a gross
+  // desync (a client playing a different part of the loop).
+  for (const [name, seconds] of Object.entries(evidence.driftSecondsVsRoomClock as Record<string, number | null>)) {
+    expect(seconds, `${name}: transport is running on the room clock`).not.toBeNull();
+    expect(Math.abs(seconds!), `${name}: drift from the room clock (s)`).toBeLessThan(0.05);
+  }
   for (const gap of ['playheadGapMs', 'playheadGapAfterTempoMs', 'lateJoinerPlayheadGapMs', 'afterReconnectPlayheadGapMs'] as const) {
-    expect((evidence[gap] as { median: number }).median, gap).toBeLessThan(60);
+    expect((evidence[gap] as { median: number }).median, gap).toBeLessThan(250);
   }
   for (const p of [nina, miles, ella]) expect(p.errors, `${p.name}: no uncaught errors`).toEqual([]);
 
@@ -256,4 +317,103 @@ test('multiplayer-jam-room', async ({ browser, request }, info) => {
   await writeFile(`${OUT}/evidence.json`, JSON.stringify(evidence, null, 2));
   await info.attach('evidence', { body: JSON.stringify(evidence, null, 2), contentType: 'application/json' });
   console.log(JSON.stringify(evidence, null, 2));
+});
+
+// A full AI band is only kept when it plays the lick's changes; while it plays,
+// the app's bass and comp sit out as well. The fixture's band plays the chart's
+// roots and thirds, or (scenario band=wrong) every chord a tritone away.
+test('ai-full-band-follows-the-chart', async ({ browser, request }) => {
+  const solo = await player(browser, 'Solo');
+  const band = solo.page.getByRole('button', { name: /AI band|Call the band/ });
+
+  // A band that ignores the chart is turned away, and the built-in band stays.
+  expect((await request.post('http://127.0.0.1:4319/__qa/scenario?daily=healthy&band=wrong')).ok()).toBe(true);
+  await solo.page.goto('/?band=band');
+  await readyLick(solo.page, EXPECTED.daily.title);
+  await band.click();
+  await expect(solo.page.getByText("The band did not follow this lick's changes. Try again.")).toBeVisible();
+  await expect(band).toHaveAttribute('aria-pressed', 'false');
+  for (const layer of ['Drums', 'Bass', 'Comp']) await expect(solo.page.getByRole('button', { name: layer })).toBeEnabled();
+
+  // A band that plays the chart is kept, and covers the drums, bass and comp.
+  expect((await request.post('http://127.0.0.1:4319/__qa/scenario?daily=healthy&band=follows')).ok()).toBe(true);
+  await band.click();
+  await expect(solo.page.getByRole('button', { name: 'AI band', pressed: true })).toBeVisible();
+  for (const layer of ['Drums', 'Bass', 'Comp']) await expect(solo.page.getByRole('button', { name: layer })).toBeDisabled();
+  await solo.page.getByRole('button', { name: 'Loop', exact: true }).click();
+  await solo.page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect.poll(() => pilot(solo.page, 3000, 400), { message: 'the band is heard' }).toBeGreaterThan(0.01);
+  // The app's bass and comp are silent under a full band, and come back when it goes home.
+  const underBand = await hiss(solo.page, 4000, LOW_END);
+  await band.click();
+  await expect(solo.page.getByRole('button', { name: 'Bass' })).toBeEnabled();
+  await expect.poll(() => pilot(solo.page, 3000, 400), { message: 'the band is gone' }).toBeLessThan(0.002);
+  const withoutBand = await hiss(solo.page, 4000, LOW_END);
+  expect(underBand, "the app's bass and comp sat out under the full band").toBeLessThan(withoutBand / 3);
+  expect(solo.errors).toEqual([]);
+  await solo.context.close();
+});
+
+// The AI band: one player calls it, everyone gets the same drum track on the
+// room's clock, the built-in drums stand down while the app's bass and comp keep
+// playing the changes, and a new tempo sends it home.
+// The loopback fixture stands in for the paid music model (see qa/service.ts).
+test('jam-room-ai-band', async ({ browser, request }) => {
+  await mkdir(OUT, { recursive: true });
+  expect((await request.post('http://127.0.0.1:4319/__qa/scenario?daily=healthy')).ok()).toBe(true);
+  const nina = await player(browser, 'Nina');
+  await nina.page.goto('/');
+  await readyLick(nina.page, EXPECTED.daily.title);
+  await nina.page.getByRole('button', { name: 'Jam together' }).click();
+  await enter(nina.page);
+  const miles = await player(browser, 'Miles');
+  await miles.page.goto(nina.page.url());
+  await enter(miles.page);
+  await others(nina.page, ['Miles']);
+
+  const tempo = (page: Page) => page.getByRole('slider', { name: 'Tempo' });
+  const bandOn = (page: Page) => page.getByRole('button', { name: 'AI band', pressed: true });
+  await nina.page.getByRole('button', { name: 'Call the band' }).click();
+  for (const p of [nina, miles]) await expect(bandOn(p.page)).toBeVisible();
+  await expect(miles.page.getByRole('button', { name: 'Drums' })).toBeDisabled();
+  // An AI drummer cannot play a wrong note: the app still plays the bass and the chords.
+  for (const layer of ['Bass', 'Comp']) await expect(miles.page.getByRole('button', { name: layer })).toBeEnabled();
+  expect(await tempo(miles.page).getAttribute('aria-valuenow')).toBe(await tempo(nina.page).getAttribute('aria-valuenow'));
+  // The fixture's hats are straight, so the room's swing follows the drummer down to none.
+  for (const p of [nina, miles]) await expect(p.page.getByRole('slider', { name: /Swing/ })).toHaveAttribute('aria-valuenow', '0');
+
+  // Miles presses Play: the bed (marked by its 3 kHz pilot tone) plays in both windows.
+  expect(await pilot(miles.page, 3000, 300), 'no bed before Play').toBeLessThan(0.002);
+  await miles.page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(nina.page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  for (const p of [nina, miles]) {
+    await expect.poll(() => pilot(p.page, 3000, 400), { message: `${p.name} hears the band` }).toBeGreaterThan(0.01);
+  }
+  await miles.page.screenshot({ path: `${OUT}/05-ai-band.png` });
+  // The built-in kit sits out while the AI drummer plays: nothing in the hats' band.
+  const kitWithBand = await hiss(miles.page, 4000, HATS);
+  // The app's bass and comp keep playing the changes: switching them off empties
+  // the low end.
+  const withBassAndComp = await hiss(miles.page, 4000, LOW_END);
+  for (const layer of ['Bass', 'Comp']) await miles.page.getByRole('button', { name: layer }).click();
+  await expect(nina.page.getByRole('button', { name: 'Comp' })).toHaveAttribute('aria-pressed', 'false');
+  const withoutBassAndComp = await hiss(miles.page, 4000, LOW_END);
+
+  // Any player changing the tempo sends the band home for everyone, mid-loop.
+  await tempo(miles.page).focus();
+  await miles.page.keyboard.press('ArrowUp');
+  for (const p of [nina, miles]) {
+    await expect(p.page.getByRole('button', { name: 'Call the band' })).toBeVisible();
+    await expect(p.page.getByRole('button', { name: 'Drums' })).toBeEnabled();
+    await expect.poll(() => pilot(p.page, 3000, 400), { message: `${p.name}: band gone` }).toBeLessThan(0.002);
+    await expect(p.page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  }
+  const kitAlone = await hiss(miles.page, 4000, HATS);
+  console.log(JSON.stringify({ kitWithBand, kitAlone, withBassAndComp, withoutBassAndComp }));
+  expect(withBassAndComp, 'bass and comp play under the AI drummer').toBeGreaterThan(withoutBassAndComp * 3);
+  expect(kitWithBand, 'the built-in kit sat out while the band played').toBeLessThan(kitAlone / 3);
+  for (const p of [nina, miles]) {
+    expect(p.errors, `${p.name}: no uncaught errors`).toEqual([]);
+    await p.context.close();
+  }
 });
