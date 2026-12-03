@@ -1,4 +1,4 @@
-// Where beat one falls in a piece of generated music whose tempo is known.
+// The beat of a piece of generated music: its exact tempo, and where beat one falls.
 
 const FRAME_SECONDS = 0.005;
 const ANALYSE_SECONDS = 24;
@@ -47,16 +47,34 @@ export function findDownbeat(samples: Float32Array, sampleRate: number, bpm: num
     return best;
   };
 
+  // Where the music starts.
+  let loudest = 0;
+  for (const v of full) loudest = Math.max(loudest, v);
+  let audible = 0;
+  while (audible < frames && full[audible] < 0.25 * loudest) audible++;
+
   let phase = 0;
   let bestScore = -1;
+  const phaseScores: number[] = [];
   for (let p = 0; p < beat; p++) {
     let score = 0;
     for (let at = p; at < frames; at += beat) score += near(onsets, at);
+    phaseScores.push(score);
     if (score > bestScore) {
       bestScore = score;
       phase = p;
     }
   }
+  // A drummer playing even eighths gives two phases of nearly equal strength, the
+  // beat and the off-beat. The music is asked to start on a beat, so of two
+  // close candidates the one its first note falls on is the beat.
+  const period = phaseScores.length;
+  let start = -1;
+  for (let d = -6; d <= 6; d++) {
+    const p = (((Math.round(audible % beat) + d) % period) + period) % period;
+    if (start < 0 || phaseScores[p] > phaseScores[start]) start = p;
+  }
+  if (start >= 0 && phaseScores[start] >= 0.7 * bestScore) phase = start;
   // The forgiving search lands up to two frames early; settle on the exact frame.
   const exact = (p: number) => {
     let score = 0;
@@ -88,11 +106,55 @@ export function findDownbeat(samples: Float32Array, sampleRate: number, bpm: num
   // No onsets at all: silence, or nothing with a pulse.
   if (onsets.every(v => v === 0)) return null;
   // The phase search answers within the first bar; move on to the first bar that has music in it.
-  let loudest = 0;
-  for (const v of full) loudest = Math.max(loudest, v);
-  let audible = 0;
-  while (audible < frames && full[audible] < 0.25 * loudest) audible++;
   let at = phase + one * beat;
   while (at + beat < audible) at += 4 * beat;
   return Math.max(0, (at * hop) / sampleRate);
+}
+
+/**
+ * The tempo the music is really at, given the tempo it was asked for. The model
+ * usually holds the tempo it is given, but a take can come back a beat or two
+ * per minute off, which drifts audibly within a couple of bars. Searches 3%
+ * either side; answers `bpm` itself unless another tempo fits clearly better.
+ */
+export function findTempo(samples: Float32Array, sampleRate: number, bpm: number): number {
+  const hop = Math.max(1, Math.round(sampleRate * FRAME_SECONDS));
+  const frames = Math.min(Math.floor(samples.length / hop), Math.round(40 / FRAME_SECONDS));
+  const energy = new Float64Array(frames);
+  for (let f = 0, i = 0; f < frames; f++) {
+    let e = 0;
+    for (let n = 0; n < hop; n++, i++) e += samples[i] * samples[i];
+    energy[f] = Math.log1p(1e4 * (e / hop));
+  }
+  const rise = energy.map((x, f) => (f === 0 ? 0 : Math.max(0, x - energy[f - 1])));
+  const onsets = rise.map((x, f) => (x + (rise[f - 1] ?? 0) + (rise[f + 1] ?? 0)) / 3);
+  // How strongly onsets line up with a beat grid at this tempo, at its best phase.
+  const fit = (tempo: number) => {
+    const beat = 60 / tempo / (hop / sampleRate);
+    if (frames < beat * 8) return 0;
+    let best = 0;
+    for (let p = 0; p < beat; p++) {
+      let sum = 0;
+      let count = 0;
+      for (let at = p; at < frames; at += beat, count++) sum += onsets[Math.min(frames - 1, Math.round(at))];
+      best = Math.max(best, sum / count);
+    }
+    return best;
+  };
+  const asked = fit(bpm);
+  let top = asked;
+  let found = bpm;
+  const search = (centre: number, span: number, step: number) => {
+    for (let d = -span; d <= span + 1e-9; d += step) {
+      const tempo = centre * (1 + d);
+      const score = fit(tempo);
+      if (score > top) {
+        top = score;
+        found = tempo;
+      }
+    }
+  };
+  search(bpm, 0.03, 0.001);
+  if (found !== bpm) search(found, 0.001, 0.0001);
+  return asked >= 0.95 * top ? bpm : found;
 }

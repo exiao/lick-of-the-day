@@ -99,15 +99,28 @@ does this).
 
 ## AI band
 
-"Call the band" (under the groove controls, solo or in a room) generates a backing
-track for the lick on screen and loops it under the live piano. While it plays, the
-built-in drums, bass and comp stand down. In a room the band is shared: everyone
-loads the same audio and each pass of the loop starts on the room's clock.
+"Call the band" (under the groove controls, solo or in a room) generates a drum
+track for the lick on screen and loops it under the live piano. The AI plays the
+drums; the app plays the bass and the comp from the lick's chord chart, so the
+harmony is always the lick's. In a room the band is shared: everyone loads the same
+audio and each pass of the loop starts on the room's clock.
 
-- The music model (ElevenLabs Music v2.5 through fal) is asked for the lick's genre,
-  key and exact tempo. It holds the tempo (measured within 0.1%), so the audio is
-  never stretched: the band plays at one tempo, and changing the tempo sends it home.
-  It does not follow the lick's chord chart, only its key.
+- The music model (ElevenLabs Music v2.5 through fal) is asked for a drummer in the
+  lick's genre at its exact tempo. The browser checks the tempo it came back at
+  (`findTempo`; a take a beat a minute off is played a touch faster or slower to
+  land on the room's tempo), finds beat one (`src/audio/downbeat.ts`), and measures
+  where the drummer's off-beats fall (`measureSwing` in `src/audio/listen.ts`). The
+  lick, bass and comp then swing by that amount.
+- A full AI band (drums, bass and keys in one recording) does not follow a chord
+  chart: told the exact chords, 0 of 9 measured takes played them. It is still
+  there behind a trial switch, `?band=band` (kept only when `chordFit` hears the
+  lick's roots and thirds in it) and `?band=auto` (full band, falling back to
+  drums). The default is `?band=drums`.
+- The app's own parts are written like a player would play them:
+  `src/audio/feel.ts` places each note of the lick against the beat (on-beat notes
+  behind it, off-beats close to the drums), shapes its loudness, length and
+  release; `src/audio/comping.ts` plays rootless voicings that move by step from
+  chord to chord and push into each new chord an eighth early.
 - `functions/api/bed.ts` generates a bed and keeps the audio in KV for a day;
   `functions/api/bed/[id].ts` serves it. Each bed costs about $0.60, so the endpoint
   allows 5 a day per visitor and 60 a day in total, and refuses when it cannot count.

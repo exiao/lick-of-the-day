@@ -32,7 +32,9 @@ import { beatsSince, type JamPeer } from "../functions/_shared/jam";
 import { GROOVE_STYLES, type GrooveStyle } from "./audio/groove";
 import { parseLick } from "./utils/lick-validation";
 import { unlockAudio } from "./utils/audio-unlock";
-import { callBand, loadBed } from "./audio/bed";
+import { callBand, loadBed, type BandMode } from "./audio/bed";
+import { swingAmount } from "./audio/listen";
+import { GROOVE_SWING_SUBDIVISION } from "./audio/groove";
 import { cleanBedRequest, type Bed } from "../functions/_shared/bed";
 
 const STUDIO_SETS: StudioSet[] = [
@@ -47,6 +49,13 @@ const ALL_STUDIO = STUDIO_SETS.flatMap(set => set.licks.map(c => ({ set, c })));
 
 type Mode = "listen" | "practice";
 const noop = () => {};
+// Trial switch while the three ways of calling the band are compared (labelled, not final):
+// ?band=drums (AI drums, the app plays the changes), ?band=band (full AI band, kept only
+// if it follows the chart) or ?band=auto (full band, falling back to drums).
+const BAND_MODE: BandMode = (() => {
+  const mode = new URLSearchParams(window.location.search).get("band");
+  return mode === "band" || mode === "auto" ? mode : "drums";
+})();
 
 function App() {
   const { lick: sourceLick, loading, error, newLick, isDaily, notesPending, selectLick, showDaily } = useLick();
@@ -137,7 +146,8 @@ function App() {
   // room's (everyone loads the same audio); on your own it is local state. ---
   const [soloBed, setSoloBed] = useState<{ lick: string; bed: Bed } | null>(null);
   const [bedBuffer, setBedBuffer] = useState<{ id: string; buffer: AudioBuffer } | null>(null);
-  const [band, setBand] = useState<{ calling: boolean; error: string | null; failed: string | null }>({ calling: false, error: null, failed: null });
+  // `straight`: the bed (by id) whose drummer played even eighths under a lick written to swing.
+  const [band, setBand] = useState<{ calling: boolean; error: string | null; failed: string | null; straight?: string }>({ calling: false, error: null, failed: null });
   const sharedBed: Bed | null = inRoom
     ? (roomSynced ? shared.bed ?? null : null)
     : soloBed?.lick === sourceLick.id ? soloBed.bed : null;
@@ -202,8 +212,8 @@ function App() {
 
   const bandTempo = playback.tempo;
   const bandRequest = useMemo(
-    () => cleanBedRequest({ genre: lick.genre, key: lick.key, tempo: Math.round(bandTempo), bars: lick.bars }),
-    [lick.genre, lick.key, lick.bars, bandTempo],
+    () => cleanBedRequest({ genre: lick.genre, key: lick.key, tempo: Math.round(bandTempo), bars: lick.bars, chords: lick.chords }),
+    [lick.genre, lick.key, lick.bars, lick.chords, bandTempo],
   );
   const handleCallBand = useCallback(async () => {
     if (!bandRequest) return;
@@ -211,23 +221,29 @@ function App() {
     const moved = () => here.current.lick !== asked.lick || here.current.room !== asked.room;
     setBand({ calling: true, error: null, failed: null });
     try {
-      const { buffer, ...info } = await callBand(bandRequest);
+      const { buffer, swingRatio, ...take } = await callBand(bandRequest, BAND_MODE, GROOVE_SWING_SUBDIVISION[playback.grooveStyle]);
+      const info: Bed = { id: take.id, kind: take.kind, bpm: take.bpm, bars: take.bars, offset: take.offset, rate: take.rate };
+      // The line swings as hard as the band it was given: play the app's parts on the band's off-beats.
+      const swing = swingRatio === null ? undefined : swingAmount(swingRatio);
       if (moved()) {
         setBand({ calling: false, error: null, failed: null });
         return;
       }
       setBedBuffer({ id: info.id, buffer });
       // Named for the lick it was made for: a room that has moved on refuses it.
-      if (inRoom) jamSet({ bed: info }, sourceLick.id);
+      if (inRoom) jamSet(swing === undefined ? { bed: info } : { bed: info, swing }, sourceLick.id);
       else {
         setSoloBed({ lick: sourceLick.id, bed: info });
         setTempo(info.bpm);
+        if (swing !== undefined) setSwing(swing);
       }
-      setBand({ calling: false, error: null, failed: null });
+      // A swing lick over a drummer who came back playing straight: say so, the lick now plays straight too.
+      const straight = swing !== undefined && swing < 0.15 && (sourceLick.swing ?? 0) >= 0.3 ? info.id : undefined;
+      setBand({ calling: false, error: null, failed: null, straight });
     } catch (err) {
       setBand({ calling: false, failed: null, error: moved() ? null : err instanceof Error ? err.message : "The band could not make it. Try again." });
     }
-  }, [bandRequest, roomId, inRoom, jamSet, sourceLick.id, setTempo]);
+  }, [bandRequest, roomId, inRoom, jamSet, sourceLick.id, sourceLick.swing, setTempo, setSwing, playback.grooveStyle]);
   const handleDismissBand = useCallback(() => {
     if (inRoom) jamSet({ bed: null }, sourceLick.id);
     else setSoloBed(null);
@@ -641,7 +657,11 @@ function App() {
           chordsEnabled={playback.chordsEnabled}
           onChordsToggle={changeChords}
           band={band.calling ? "calling" : !bedInfo ? "off" : bedLoaded ? "on" : "loading"}
-          bandNote={band.error ?? (lick.timeSignature === "4/4" && bandRequest ? null : "The band plays 4/4 licks between 50 and 200 bpm.")}
+          bandKind={bedInfo?.kind ?? "band"}
+          bandNote={band.error
+            ?? (lick.timeSignature !== "4/4" || !bandRequest ? "The band plays 4/4 licks between 50 and 200 bpm."
+              : bedInfo && band.straight === bedInfo.id ? "This drummer played straight eighths, so the lick plays straight too. Send the band home and call it again for another take."
+                : null)}
           bandAvailable={lick.timeSignature === "4/4" && bandRequest !== null && !notesPending && (!inRoom || roomSynced)}
           onBandCall={handleCallBand}
           onBandDismiss={handleDismissBand}

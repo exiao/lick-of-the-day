@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findDownbeat } from "./downbeat";
+import { findDownbeat, findTempo } from "./downbeat";
 
 const SR = 22050;
 
@@ -53,5 +53,35 @@ describe("findDownbeat", () => {
   it("answers null for silence and for audio too short to hold two bars", () => {
     expect(findDownbeat(new Float32Array(SR), SR, 90)).toBeNull();
     expect(findDownbeat(new Float32Array(20 * SR), SR, 90)).toBeNull();
+  });
+});
+
+describe("findDownbeat with even eighths", () => {
+  it("takes the beat the music starts on when the off-beat is hit just as hard", () => {
+    // A ride playing straight eighths with the off-beat a little louder, and only a soft kick on beat one.
+    const bpm = 132;
+    const beat = 60 / bpm;
+    const out = new Float32Array(SR * 20);
+    const hit = (at: number, hz: number, decay: number, gain: number) => {
+      const start = Math.round(at * SR);
+      for (let i = 0; i < SR * 0.1 && start + i < out.length; i++) out[start + i] += gain * Math.sin((2 * Math.PI * hz * i) / SR) * Math.exp(-i / (SR * decay));
+    };
+    for (let b = 0; 0.03 + b * beat < 19.5; b++) {
+      hit(0.03 + b * beat, 7000, 0.006, 0.25);
+      hit(0.03 + (b + 0.5) * beat, 7000, 0.006, 0.3);
+      if (b % 4 === 0) hit(0.03 + b * beat, 55, 0.05, 0.3);
+    }
+    const found = findDownbeat(out, SR, bpm)!;
+    const beats = (found - 0.03) / beat;
+    expect(Math.abs(beats - Math.round(beats)) * beat).toBeLessThan(0.012);
+  });
+});
+
+describe("findTempo", () => {
+  it("hears a take that came back a beat a minute slow, and leaves an on-tempo take alone", () => {
+    expect(Math.abs(findTempo(loop(65, 0.4, 40), SR, 66) - 65)).toBeLessThan(0.03);
+    expect(Math.abs(findTempo(loop(121.5, 0.2, 40), SR, 120) - 121.5)).toBeLessThan(0.05);
+    expect(findTempo(loop(84, 0.3, 40), SR, 84)).toBe(84);
+    expect(findTempo(new Float32Array(SR * 20), SR, 100)).toBe(100);
   });
 });

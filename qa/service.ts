@@ -1,7 +1,8 @@
 import { createServer } from 'node:http';
 import { SOUL_LICKS } from '../src/utils/soul-licks';
 import { SSE_HEADERS, sseData, sseDone } from '../functions/_shared/sse';
-import { bedSeconds, cleanBedRequest } from '../functions/_shared/bed';
+import { bedSeconds, cleanBedRequest, type BedRequest } from '../functions/_shared/bed';
+import { chordRootPc } from '../src/utils/chords';
 
 // Only this loopback fixture accepts fault injection. No production flags.
 const injectHTML = process.env.QA_INJECT_HTML === '1';
@@ -13,7 +14,11 @@ let generation = 0;
 // a test can tell this audio (and nothing else) is what reaches the speakers.
 const BED_ID = 'qafixturebed0000';
 let bedWav: Buffer | null = null;
-function fixtureBed(bpm: number, seconds: number): Buffer {
+// Drums (kick and straight sixteenth hats) plus a 3 kHz pilot tone. A full band also plays
+// the root of each chord of the chart it was asked for, so the app's listener keeps it.
+function fixtureBed(wanted: BedRequest): Buffer {
+  const bpm = wanted.tempo;
+  const seconds = bedSeconds(wanted);
   const rate = 22050;
   const pcm = new Int16Array(Math.round(seconds * rate));
   const beat = 60 / bpm;
@@ -27,6 +32,18 @@ function fixtureBed(bpm: number, seconds: number): Buffer {
     if (b % 2 === 0) hit(0.5 + b * beat, 55, 0.06, b % 4 === 0 ? 0.6 : 0.4);
     hit(0.5 + b * beat, 6000, 0.008, 0.1);
     hit(0.5 + (b + 0.5) * beat, 6000, 0.008, 0.1);
+    // Straight sixteenths too, so a lick whose groove swings on 16ths has an off-beat to hear.
+    hit(0.5 + (b + 0.25) * beat, 6000, 0.008, 0.06);
+    hit(0.5 + (b + 0.75) * beat, 6000, 0.008, 0.06);
+  }
+  if (wanted.kind === 'band') {
+    const form = wanted.bars * 4;
+    const roots = wanted.chords.map(c => ({ beat: (c.bar - 1) * 4 + (c.beat - 1), pc: chordRootPc(c.chord) ?? 0 })).sort((a, b) => a.beat - b.beat);
+    for (let i = Math.round(0.5 * rate); i < pcm.length; i++) {
+      const beatInForm = (((i / rate - 0.5) / beat) % form + form) % form;
+      const root = roots.filter(r => r.beat <= beatInForm).pop() ?? roots[roots.length - 1];
+      if (root) pcm[i] += Math.round(32767 * 0.15 * Math.sin((2 * Math.PI * 440 * 2 ** ((36 + root.pc - 69) / 12) * i) / rate));
+    }
   }
   for (let i = 0; i < pcm.length; i++) pcm[i] += Math.round(32767 * 0.08 * Math.sin((2 * Math.PI * 3000 * i) / rate));
   const header = Buffer.alloc(44);
@@ -84,12 +101,12 @@ const server = createServer((req, res) => {
       try { wanted = cleanBedRequest(JSON.parse(body)); } catch { /* answered below */ }
       if (!wanted) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Invalid genre, key, tempo or bars' }));
+        res.end(JSON.stringify({ error: 'Invalid genre, key, tempo, bars or chords' }));
         return;
       }
-      bedWav = fixtureBed(wanted.tempo, bedSeconds(wanted));
+      bedWav = fixtureBed(wanted);
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ id: BED_ID, bpm: wanted.tempo }));
+      res.end(JSON.stringify({ id: BED_ID, bpm: wanted.tempo, kind: wanted.kind }));
     });
   } else if (path === `/api/bed/${BED_ID}` && req.method === 'GET' && bedWav) {
     res.writeHead(200, { 'Content-Type': 'audio/wav' });

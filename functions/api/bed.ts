@@ -36,7 +36,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return Response.json({ error: "Invalid or missing JSON body" }, { status: 400 });
   }
   const wanted = cleanBedRequest(body);
-  if (!wanted) return Response.json({ error: "Invalid genre, key, tempo or bars" }, { status: 400 });
+  if (!wanted) return Response.json({ error: "Invalid genre, key, tempo, bars or chords" }, { status: 400 });
   if (!env.FAL_KEY) return Response.json({ error: "The band is not set up here" }, { status: 503 });
 
   const day = new Date().toISOString().slice(0, 10);
@@ -75,7 +75,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 20);
     await env.LICK_STORE.put(`bed:${id}`, bytes, { expirationTtl: KEEP_SECONDS });
-    return Response.json({ id, bpm: wanted.tempo });
+    return Response.json({ id, bpm: wanted.tempo, kind: wanted.kind });
   } catch (err) {
     console.error("Bed generation failed:", err);
     return Response.json({ error: "The band could not make it. Try again." }, { status: 502 });

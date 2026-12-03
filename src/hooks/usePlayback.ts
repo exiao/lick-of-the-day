@@ -9,8 +9,9 @@ import {
 } from "../utils/piano-sampler";
 import { durationToBeats, noteOnsets } from "../utils/music";
 import { meterBeats } from "../../functions/_shared/abc";
-import { compVoicing } from "../utils/chords";
-import type { Note, Articulation, Genre, Lick } from "../types/lick";
+import type { Note, Lick } from "../types/lick";
+import { performLine } from "../audio/feel";
+import { buildComp, type CompHit } from "../audio/comping";
 import {
   buildBassLine, buildDrumPattern, defaultGrooveStyle, stepToTransportTime, GROOVE_SWING_SUBDIVISION,
   type BassHit, type DrumHit, type GrooveStyle,
@@ -18,26 +19,9 @@ import {
 import { createDrumKit, createGrooveBass, type DrumKit, type GrooveBass } from "../audio/drum-kit";
 import type { BedAudio } from "../audio/bed";
 
-// Articulation presets: velocity, attack, release, duration multiplier
-const ARTICULATION_PRESETS: Record<Articulation, { velocity: number; attack: number; release: number; durationMod: number }> = {
-  normal:   { velocity: 0.7,  attack: 0.005, release: 0.8,  durationMod: 1.0 },
-  staccato: { velocity: 0.75, attack: 0.005, release: 0.1,  durationMod: 0.5 },
-  legato:   { velocity: 0.65, attack: 0.02,  release: 1.5,  durationMod: 1.2 },
-  accent:   { velocity: 0.95, attack: 0.001, release: 0.6,  durationMod: 1.0 },
-  ghost:    { velocity: 0.3,  attack: 0.01,  release: 0.4,  durationMod: 0.8 },
-};
-
-// Genre-based sound duration multiplier.
-// This controls how long the note *sounds* relative to its rhythmic slot.
-// A short multiplier = staccato/punchy feel. Long = smooth/connected.
-// The note still occupies its full rhythmic duration before the next note plays.
-const GENRE_SOUND_MULTIPLIER: Record<Genre, number> = {
-  funk:  0.5,   // tight, punchy
-  blues: 0.75,  // slightly detached
-  jazz:  0.9,   // connected, flowing
-  rnb:   0.85,  // smooth
-  bossa: 0.8,   // gentle
-};
+// The comping hand sits a touch behind the beat, like the line it supports (in beats).
+const COMP_LAG_BEATS = 0.02;
+const COMP_SHAPE = { attack: 0.004, release: 0.25 };
 
 // Convert beat offset to Tone.js transport time string "bars:quarters:sixteenths"
 function beatsToTransportTime(beats: number, beatsPerBar: number): string {
@@ -132,7 +116,7 @@ export function usePlayback(
   notes: Note[],
   originalTempo: number,
   lick?: Pick<Lick, "id" | "swing" | "chords" | "timeSignature" | "genre">,
-  /** The AI band's backing track. While it plays, the built-in drums, bass and comp sit out. */
+  /** The AI band's backing track. While it plays, the built-in drums sit out, and for a full band the bass and comp too. */
   bed?: BedAudio | null,
 ): UsePlaybackReturn {
   const [isPlaying, setIsPlaying] = useState(false);
@@ -180,6 +164,8 @@ export function usePlayback(
       if (toneLoaded()) bedPlayerRef.current?.stop();
     }
   }, [liveBed]);
+  /** True while a full AI band is sounding: the app's bass and comp sit out. Drums-only beds leave them in. */
+  const bandCovers = useCallback(() => bedOnRef.current && bedRef.current?.kind !== "drums", []);
   // Which instrument each held key went to, so the release reaches the same one
   // even if the sampler finishes loading while the key is down.
   const heldRef = useRef<Map<string, Voice>>(new Map());
@@ -231,7 +217,19 @@ export function usePlayback(
   const melodyVoice = useCallback((): Voice => (isSamplerReady() ? getPianoSampler() : getSynth()), [getSynth]);
 
   const triggerMelody = useCallback(
-    (pitch: string | string[], duration: Tone.Unit.Time, time?: number, velocity?: number) => {
+    (pitch: string | string[], duration: Tone.Unit.Time, time?: number, velocity?: number, shape?: { attack: number; release: number }) => {
+      if (shape && isSamplerReady()) {
+        // The sampler reads its fade-in and fade-out when a note starts, so each
+        // note can have its own: a ghost note speaks softly, a staccato one stops dead.
+        const piano = getPianoSampler();
+        const { attack, release } = piano;
+        piano.attack = shape.attack;
+        piano.release = shape.release;
+        piano.triggerAttackRelease(pitch, duration, time, velocity);
+        piano.attack = attack;
+        piano.release = release;
+        return;
+      }
       melodyVoice().triggerAttackRelease(pitch, duration, time, velocity);
     },
     [melodyVoice],
@@ -340,44 +338,31 @@ export function usePlayback(
     const Tone = getTone();
     const transport = Tone.getTransport();
     const { beatsPerBar } = form();
-    const genre = lickRef.current?.genre ?? "jazz";
-    const genreMod = GENRE_SOUND_MULTIPLIER[genre] ?? 0.85;
+    // How the line is played: timing against the beat, dynamics, length and release.
+    const played = performLine(notesRef.current, lickRef.current?.genre ?? "jazz", GROOVE_SWING_SUBDIVISION[grooveStyleRef.current]);
 
-    // --- Compute note times from duration sequence ---
-    // Accumulate beat offsets so Tone.js transport handles swing/tempo.
-    const partEvents = noteOnsets(notesRef.current).map((onsetBeats, index) => {
-      const note = notesRef.current[index];
-      return { time: beatsToTransportTime(onsetBeats, beatsPerBar), onsetBeats, note, index, durationBeats: durationToBeats(note.duration) };
-    });
+    // Note times come from the duration sequence, as transport positions, so the
+    // transport's swing and tempo apply to them.
+    const partEvents = noteOnsets(notesRef.current).map((onsetBeats, index) => (
+      { time: beatsToTransportTime(onsetBeats, beatsPerBar), note: notesRef.current[index], index }
+    ));
 
-    const part = new Tone.Part((time, event: { note: Note; index: number; durationBeats: number }) => {
-      const { note, index, durationBeats } = event;
-      // Rests: advance the highlight cursor but produce no sound
-      if (note.pitch === "rest") {
-        Tone.getDraw().schedule(() => { setCurrentNoteIndex(index); }, time);
-        return;
-      }
-
-      const preset = ARTICULATION_PRESETS[note.articulation ?? "normal"];
-      const velocity = note.velocity ?? preset.velocity;
-
-      // Sound duration = rhythmic slot * genre multiplier * articulation multiplier
-      // Capped at the full rhythmic duration so it never bleeds into the next note.
-      // Read the live bpm so knob changes mid-loop keep durations in proportion.
-      const slotSeconds = (60 / transport.bpm.value) * durationBeats;
-      const soundDuration = Math.min(slotSeconds, slotSeconds * genreMod * preset.durationMod);
-
-      triggerMelody(note.pitch, soundDuration, time, velocity);
+    const part = new Tone.Part((time, event: { note: Note; index: number }) => {
+      const { note, index } = event;
       Tone.getDraw().schedule(() => { setCurrentNoteIndex(index); }, time);
+      const how = played[index];
+      if (!how) return; // a rest moves the highlight and makes no sound
+      // Read the live bpm so a tempo change mid-loop keeps everything in proportion.
+      const beat = 60 / transport.bpm.value;
+      triggerMelody(note.pitch, Math.max(0.03, how.soundBeats * beat), time + how.lagBeats * beat, how.velocity, how);
     }, partEvents);
 
     part.start(0);
     partRef.current = part;
-    return partEvents.map(e => e.onsetBeats);
   }, [form, triggerMelody]);
 
-  // --- Comp: 3rd/7th piano shell, snapped to the melody timeline ---
-  const scheduleComp = useCallback((melodyOnsets: number[]) => {
+  // --- Comp: rootless voicings that lead into each other, in the groove's rhythm ---
+  const scheduleComp = useCallback(() => {
     chordPartRef.current?.dispose();
     chordPartRef.current = null;
     const chords = lickRef.current?.chords;
@@ -386,47 +371,19 @@ export function usePlayback(
     const transport = Tone.getTransport();
     const { beatsPerBar, loopBeats } = form();
 
-    const chordEvents = chords.flatMap((c, i) => {
-      const shell = compVoicing(c.chord);
-      if (!shell) return [];
-      const targetBeat = (c.bar - 1) * beatsPerBar + (c.beat - 1);
-
-      // Snap to the nearest melody onset within half a beat; otherwise keep
-      // the grid position.
-      let snappedBeat = targetBeat;
-      let minDist = Infinity;
-      for (const onset of melodyOnsets) {
-        const dist = Math.abs(onset - targetBeat);
-        if (dist < minDist) {
-          minDist = dist;
-          snappedBeat = onset;
-        }
-      }
-      if (minDist > 0.5) snappedBeat = targetBeat;
-
-      // Duration: until next chord or the end of the (looped) form
-      const nextChord = chords[i + 1];
-      const nextTargetBeat = nextChord
-        ? (nextChord.bar - 1) * beatsPerBar + (nextChord.beat - 1)
-        : loopBeats;
-      const durationBeats = Math.max(0.5, nextTargetBeat - snappedBeat);
-
-      return [{ time: beatsToTransportTime(snappedBeat, beatsPerBar), durationBeats, shell }];
-    });
-
     const chordPart = new Tone.Part(
-      (time, event: { shell: string[]; durationBeats: number }) => {
-        if (!chordsRef.current || bedOnRef.current) return;
-        const secs = Math.max(0.1, (60 / transport.bpm.value) * event.durationBeats - 0.05);
-        // Shell voicing through the piano, a touch late and soft, like a comping left hand.
+      (time, hit: CompHit) => {
+        if (!chordsRef.current || bandCovers()) return;
+        const beat = 60 / transport.bpm.value;
         // The low end belongs to the Bass toggle alone.
-        triggerMelody(event.shell, Math.min(secs, 1.6), time + 0.012, 0.32);
+        triggerMelody(hit.pitches, Math.max(0.08, beat * (hit.lengthSteps / 4) * 0.95), time + COMP_LAG_BEATS * beat, hit.velocity, COMP_SHAPE);
       },
-      chordEvents,
+      buildComp(grooveStyleRef.current, chords, loopBeats / beatsPerBar, beatsPerBar)
+        .map(h => ({ ...h, time: stepToTransportTime(h.step, beatsPerBar) })),
     );
     chordPart.start(0);
     chordPartRef.current = chordPart;
-  }, [form, triggerMelody]);
+  }, [form, triggerMelody, bandCovers]);
 
   // --- Groove: synthesized drums + a bass line that follows the changes ---
   const scheduleGroove = useCallback(() => {
@@ -458,7 +415,7 @@ export function usePlayback(
 
     const bassPart = new Tone.Part(
       (time, hit: BassHit) => {
-        if (!bassRef.current || bedOnRef.current) return;
+        if (!bassRef.current || bandCovers()) return;
         // A hair short of the slot so repeated roots re-articulate.
         const secs = Math.max(0.05, (60 / transport.bpm.value) * (hit.lengthSteps / 4) * 0.92);
         bassVoice.trigger(hit.pitch, secs, time, hit.velocity);
@@ -468,7 +425,7 @@ export function usePlayback(
     );
     bassPart.start(0);
     bassPartRef.current = bassPart;
-  }, [form]);
+  }, [form, bandCovers]);
 
   // --- AI band: one pass of the form from the bed, picking up `pos` seconds in ---
   // Each pass of the loop plays the next stretch of the recording, so a long
@@ -478,24 +435,28 @@ export function usePlayback(
     if (!bed) return;
     const Tone = getTone();
     const { beatsPerBar, loopBeats } = form();
-    const formSeconds = (loopBeats * 60) / bed.bpm;
+    // Positions in the recording, which runs at bed.bpm / bed.rate; the player's speed makes up the difference.
+    const formSeconds = (loopBeats * 60 * bed.rate) / bed.bpm;
+    const into = pos * bed.rate;
     const stretches = Math.max(1, Math.floor(bed.bars / (loopBeats / beatsPerBar)));
     let player = bedPlayerRef.current;
     if (!player || player.buffer.get() !== bed.buffer) {
       player?.dispose();
       player = new Tone.Player(bed.buffer).connect(getMasterChain());
       player.volume.value = BED_DB;
+      // A take that came back slightly off-tempo is brought onto the room's tempo.
+      player.playbackRate = bed.rate;
       player.fadeIn = 0.005;
       player.fadeOut = 0.04;
       bedPlayerRef.current = player;
     }
     const stretch = ((pass % stretches) + stretches) % stretches;
-    const from = bed.offset + stretch * formSeconds + pos;
+    const from = bed.offset + stretch * formSeconds + into;
     // A bed that claims more bars than its audio holds (it is described by another
     // player) has nothing to play here: leave the built-in band on.
     if (from >= bed.buffer.duration - 0.05) return;
     try {
-      player.start(time, from, Math.max(0.05, formSeconds - pos));
+      player.start(time, from, Math.max(0.05, formSeconds - into));
       bedOnRef.current = true;
     } catch (err) {
       // Never let the band take the rest of this tick's notes down with it.
@@ -550,8 +511,8 @@ export function usePlayback(
       // The callback runs a moment before the bar line, hence the one-beat margin.
       playBed(time, beats ? Math.floor((beats() + 1) / loopBeats) : bedPassRef.current++);
     }, 0);
-    const melodyOnsets = scheduleMelody();
-    scheduleComp(melodyOnsets);
+    scheduleMelody();
+    scheduleComp();
     scheduleGroove();
 
     // --- Beat pulse (drives the display LEDs) + optional click ---
@@ -644,7 +605,8 @@ export function usePlayback(
   // the next pass of the loop plays exactly what the sequencer and staff show.
   useEffect(() => {
     if (!toneLoaded() || !partRef.current) return;
-    scheduleComp(scheduleMelody());
+    scheduleMelody();
+    scheduleComp();
   }, [notes, scheduleMelody, scheduleComp]);
 
   const pause = useCallback(() => {
@@ -698,8 +660,13 @@ export function usePlayback(
   const setGrooveStyle = useCallback((style: GrooveStyle) => {
     grooveStyleRef.current = style;
     setGrooveStyleState(style);
-    if (toneLoaded() && drumPartRef.current) scheduleGroove();
-  }, [scheduleGroove]);
+    if (toneLoaded() && drumPartRef.current) {
+      scheduleGroove();
+      // The line's feel and the comp's rhythm follow the groove too.
+      scheduleMelody();
+      scheduleComp();
+    }
+  }, [scheduleGroove, scheduleMelody, scheduleComp]);
 
   // Release anything still held if the tab loses focus (keyup never arrives).
   useEffect(() => {
