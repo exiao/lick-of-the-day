@@ -112,9 +112,11 @@ export function performLine(notes: Note[], genre: Genre, grid: "8n" | "16n" = "8
     // --- Timing: behind the beat on the strong notes, closer to the drums off the beat.
     let lagBeats = offBeat ? feel.offLag : onBeat ? feel.onLag : (feel.onLag + feel.offLag) / 2;
     if (articulation === "accent") lagBeats *= 0.6; // an accent speaks on time
-    // The first and last notes, and notes after the off-beat (which heavy swing already pushes
-    // towards the next beat), keep one small fixed wobble, so their order is timed as it always was.
-    const steady = i === 0 || i === notes.length - 1 || pos > 0.5 + 1e-6;
+    // The first and last notes, notes after the off-beat (which heavy swing already pushes towards
+    // the next beat) and the notes they lead into keep one small fixed wobble, so their order is
+    // timed as it always was.
+    const after = (k: number) => k >= 0 && ((((onsets[k] % pair) + pair) % pair) / pair) > 0.5 + 1e-6;
+    const steady = i === 0 || i === notes.length - 1 || after(i) || after(i - 1);
     // A human few milliseconds either way (in proportion to how far the style lays back), never
     // more than a quarter of the note's own length: a short note stays where it was written.
     lagBeats = Math.min(slot * 0.25, Math.max(0, lagBeats + (steady ? wobble(i, 1) * 0.006 : wobble(i, 1 + salt) * feel.onLag * 0.3)));
