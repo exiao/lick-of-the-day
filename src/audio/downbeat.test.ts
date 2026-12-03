@@ -29,7 +29,7 @@ describe("findDownbeat", () => {
   it("finds beat one to within 10 ms, wherever in the bar the audio starts", () => {
     for (const [bpm, at] of [[90, 0.37], [80, 0.02], [120, 1.2], [66, 2.9]] as const) {
       const bar = 240 / bpm;
-      const found = findDownbeat(loop(bpm, at), SR, bpm);
+      const found = findDownbeat(loop(bpm, at), SR, bpm)!;
       // Any bar line is a correct answer; measure the distance to the nearest one.
       const off = ((found - at) % bar + bar) % bar;
       expect(Math.min(off, bar - off), `${bpm} BPM, beat one at ${at}s, found ${found.toFixed(3)}s`).toBeLessThan(0.01);
@@ -38,12 +38,20 @@ describe("findDownbeat", () => {
 
   it("does not mistake the louder backbeat for beat one", () => {
     const bpm = 100;
-    const found = findDownbeat(loop(bpm, 0.5), SR, bpm);
+    const found = findDownbeat(loop(bpm, 0.5), SR, bpm)!;
     const beatsFromOne = ((found - 0.5) / (60 / bpm)) % 4;
     expect(Math.round((beatsFromOne + 4) % 4) % 4).toBe(0);
   });
 
-  it("answers zero for audio too short to hold two bars", () => {
-    expect(findDownbeat(new Float32Array(SR), SR, 90)).toBe(0);
+  it("skips a silent lead-in to the first bar that has music in it", () => {
+    const bpm = 120;
+    const audio = loop(bpm, 4.25);
+    audio.fill(0, 0, Math.round(4.2 * SR));
+    expect(findDownbeat(audio, SR, bpm)!).toBeCloseTo(4.25, 1);
+  });
+
+  it("answers null for silence and for audio too short to hold two bars", () => {
+    expect(findDownbeat(new Float32Array(SR), SR, 90)).toBeNull();
+    expect(findDownbeat(new Float32Array(20 * SR), SR, 90)).toBeNull();
   });
 });

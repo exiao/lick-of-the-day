@@ -43,7 +43,7 @@ function kv() {
   };
 }
 
-const AUDIO = new Uint8Array(60_000).fill(7).buffer;
+const AUDIO = (() => { const b = new Uint8Array(60_000).fill(7); b.set([0xff, 0xfb, 0x90]); return b.buffer; })();
 const modelReplies = () => vi.fn(async (url: string | URL | Request) => (
   String(url).startsWith("https://fal.run/")
     ? Response.json({ audio: { url: "https://cdn.example/take.mp3" } })
@@ -103,6 +103,18 @@ describe("POST /api/bed", () => {
     expect(fetchMock).toHaveBeenCalledTimes(12);
   });
 
+  it("gives a visitor a fresh budget on the next UTC day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-03T23:50:00Z"));
+    vi.stubGlobal("fetch", modelReplies());
+    const env = { FAL_KEY: "k", LICK_STORE: kv(), LICK_COORDINATOR: coordinators() };
+    for (let i = 0; i < 5; i++) await post(env, WANT);
+    expect((await post(env, WANT)).status).toBe(429);
+    vi.setSystemTime(new Date("2026-12-04T00:10:00Z"));
+    expect((await post(env, WANT)).status).toBe(200);
+    vi.useRealTimers();
+  });
+
   it("stops everyone at sixty beds a day", async () => {
     vi.stubGlobal("fetch", modelReplies());
     const env = { FAL_KEY: "k", LICK_STORE: kv(), LICK_COORDINATOR: coordinators() };
@@ -129,6 +141,10 @@ describe("POST /api/bed", () => {
     expect((await post(env, WANT)).status).toBe(502);
     vi.stubGlobal("fetch", vi.fn(async (url: string) => (String(url).startsWith("https://fal.run/")
       ? Response.json({ audio: { url: "https://cdn.example/take.mp3" } }) : new Response("<html>not found</html>"))));
+    expect((await post(env, WANT)).status).toBe(502);
+    // Big enough to pass for audio, but an HTML error page all the same.
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (String(url).startsWith("https://fal.run/")
+      ? Response.json({ audio: { url: "https://cdn.example/take.mp3" } }) : new Response("<html>" + "x".repeat(70_000)))));
     expect((await post(env, WANT)).status).toBe(502);
     expect(store.put).not.toHaveBeenCalled();
   });

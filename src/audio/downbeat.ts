@@ -4,17 +4,18 @@ const FRAME_SECONDS = 0.005;
 const ANALYSE_SECONDS = 24;
 
 /**
- * Seconds into `samples` where beat one of a bar falls, given the tempo the
+ * Seconds into `samples` where beat one of the first bar with music in it falls
+ * (null when the audio is too short or has no pulse), given the tempo the
  * music was generated at. The tempo is trusted (the model holds it); this finds
  * the phase: first which instant the beats land on (note onsets across the
  * whole band), then which of the four beats carries the low end (kick and bass
  * mark beat one, with beat three as a weaker echo).
  */
-export function findDownbeat(samples: Float32Array, sampleRate: number, bpm: number): number {
+export function findDownbeat(samples: Float32Array, sampleRate: number, bpm: number): number | null {
   const hop = Math.max(1, Math.round(sampleRate * FRAME_SECONDS));
   const frames = Math.min(Math.floor(samples.length / hop), Math.round(ANALYSE_SECONDS / FRAME_SECONDS));
   const beat = 60 / bpm / (hop / sampleRate); // frames per beat
-  if (frames < beat * 8) return 0;
+  if (frames < beat * 8) return null;
 
   // Per-frame energy of the full signal and of the low band (one-pole lowpass near 150 Hz).
   const full = new Float64Array(frames);
@@ -84,5 +85,14 @@ export function findDownbeat(samples: Float32Array, sampleRate: number, bpm: num
       one = b;
     }
   }
-  return Math.max(0, ((phase + one * beat) * hop) / sampleRate);
+  // No onsets at all: silence, or nothing with a pulse.
+  if (onsets.every(v => v === 0)) return null;
+  // The phase search answers within the first bar; move on to the first bar that has music in it.
+  let loudest = 0;
+  for (const v of full) loudest = Math.max(loudest, v);
+  let audible = 0;
+  while (audible < frames && full[audible] < 0.25 * loudest) audible++;
+  let at = phase + one * beat;
+  while (at + beat < audible) at += 4 * beat;
+  return Math.max(0, (at * hop) / sampleRate);
 }

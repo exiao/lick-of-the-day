@@ -12,6 +12,7 @@ const MODEL_URL = "https://fal.run/elevenlabs/music/v2.5";
 const PER_VISITOR_PER_DAY = 5;
 const EVERYONE_PER_DAY = 60;
 const KEEP_SECONDS = 24 * 60 * 60;
+const MAX_BYTES = 8_000_000;
 
 // Admit one more request under `name`, or refuse. Fails closed: without the
 // coordinator there is nothing to stop a loop of paid generations.
@@ -64,8 +65,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (typeof url !== "string" || !url.startsWith("https://")) throw new Error("music model returned no audio");
     const audio = await fetch(url, { signal: AbortSignal.timeout(30_000) });
     if (!audio.ok) throw new Error(`audio download answered ${audio.status}`);
+    if (Number(audio.headers.get("Content-Length") ?? 0) > MAX_BYTES) throw new Error("audio is too large");
     const bytes = await audio.arrayBuffer();
-    if (bytes.byteLength < 50_000 || bytes.byteLength > 8_000_000) throw new Error(`unexpected audio size ${bytes.byteLength}`);
+    if (bytes.byteLength < 50_000 || bytes.byteLength > MAX_BYTES) throw new Error(`unexpected audio size ${bytes.byteLength}`);
+    // An MP3 starts with an ID3 tag or a frame sync; anything else would only fail in the browser.
+    const head = new Uint8Array(bytes, 0, 3);
+    const mp3 = (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) || (head[0] === 0xff && (head[1] & 0xe0) === 0xe0);
+    if (!mp3) throw new Error("music model returned something that is not MP3 audio");
 
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 20);
     await env.LICK_STORE.put(`bed:${id}`, bytes, { expirationTtl: KEEP_SECONDS });

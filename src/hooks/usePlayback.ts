@@ -168,12 +168,17 @@ export function usePlayback(
   const liveBed = bed && bed.bpm === tempo ? bed : null;
   const bedRef = useRef<BedAudio | null>(null);
   const bedPlayerRef = useRef<Tone.Player | null>(null);
+  /** True once the bed is actually sounding: the built-in layers play until then. */
+  const bedOnRef = useRef(false);
   /** Passes of the form played so far (solo), or the room's beat clock (in a jam room). */
   const bedPassRef = useRef(0);
   const syncBeatsRef = useRef<(() => number) | null>(null);
   useEffect(() => {
     bedRef.current = liveBed;
-    if (!liveBed && toneLoaded()) bedPlayerRef.current?.stop();
+    if (!liveBed) {
+      bedOnRef.current = false;
+      if (toneLoaded()) bedPlayerRef.current?.stop();
+    }
   }, [liveBed]);
   // Which instrument each held key went to, so the release reaches the same one
   // even if the sampler finishes loading while the key is down.
@@ -307,6 +312,7 @@ export function usePlayback(
     getTone().getDraw().cancel(0);
     transport.loop = false;
     bedPlayerRef.current?.stop();
+    bedOnRef.current = false;
     for (const ref of [partRef, chordPartRef, drumPartRef, bassPartRef]) {
       ref.current?.dispose();
       ref.current = null;
@@ -410,7 +416,7 @@ export function usePlayback(
 
     const chordPart = new Tone.Part(
       (time, event: { shell: string[]; durationBeats: number }) => {
-        if (!chordsRef.current || bedRef.current) return;
+        if (!chordsRef.current || bedOnRef.current) return;
         const secs = Math.max(0.1, (60 / transport.bpm.value) * event.durationBeats - 0.05);
         // Shell voicing through the piano, a touch late and soft, like a comping left hand.
         // The low end belongs to the Bass toggle alone.
@@ -443,7 +449,7 @@ export function usePlayback(
 
     const drumPart = new Tone.Part(
       (time, hit: DrumHit) => {
-        if (drumsRef.current && !bedRef.current) kit.trigger(hit.voice, time, hit.velocity);
+        if (drumsRef.current && !bedOnRef.current) kit.trigger(hit.voice, time, hit.velocity);
       },
       buildDrumPattern(style, bars, beatsPerBar).map(h => ({ ...h, time: stepToTransportTime(h.step, beatsPerBar) })),
     );
@@ -452,7 +458,7 @@ export function usePlayback(
 
     const bassPart = new Tone.Part(
       (time, hit: BassHit) => {
-        if (!bassRef.current || bedRef.current) return;
+        if (!bassRef.current || bedOnRef.current) return;
         // A hair short of the slot so repeated roots re-articulate.
         const secs = Math.max(0.05, (60 / transport.bpm.value) * (hit.lengthSteps / 4) * 0.92);
         bassVoice.trigger(hit.pitch, secs, time, hit.velocity);
@@ -485,6 +491,7 @@ export function usePlayback(
     }
     const stretch = ((pass % stretches) + stretches) % stretches;
     player.start(time, bed.offset + stretch * formSeconds + pos, Math.max(0.05, formSeconds - pos));
+    bedOnRef.current = true;
   }, [form]);
 
   /** Resume a paused transport; the band picks its pass back up where it stopped. */
@@ -524,10 +531,8 @@ export function usePlayback(
     transport.bpm.value = bpm;
     transport.swing = sync?.swing ?? swing;
 
-    const melodyOnsets = scheduleMelody();
-    scheduleComp(melodyOnsets);
-    scheduleGroove();
-    // Top of every pass: the band plays its next stretch. In a room the pass
+    // Top of every pass: the band plays its next stretch. Scheduled before the
+    // parts so it is on before the pass's first drum hit is decided. In a room the pass
     // comes from the shared clock, so every player hears the same bars.
     syncBeatsRef.current = sync?.beats ?? null;
     bedPassRef.current = 0;
@@ -536,6 +541,9 @@ export function usePlayback(
       // The callback runs a moment before the bar line, hence the one-beat margin.
       playBed(time, beats ? Math.floor((beats() + 1) / loopBeats) : bedPassRef.current++);
     }, 0);
+    const melodyOnsets = scheduleMelody();
+    scheduleComp(melodyOnsets);
+    scheduleGroove();
 
     // --- Beat pulse (drives the display LEDs) + optional click ---
     transport.scheduleRepeat((time) => {
