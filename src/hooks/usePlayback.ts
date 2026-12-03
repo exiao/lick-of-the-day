@@ -4,14 +4,20 @@ import { getTone, toneLoaded } from "../utils/tone-loader";
 import { unlockAudio, audioFullyUnlocked } from "../utils/audio-unlock";
 import {
   getCompSampler,
+  getMasterBus,
+  getLeadChannel,
   getMasterChain,
+  getPianoCompChannel,
   getPianoSampler,
   isSamplerReady,
 } from "../utils/piano-sampler";
 import { durationToBeats, noteOnsets } from "../utils/music";
 import { meterBeats } from "../../functions/_shared/abc";
 import type { Note, Lick } from "../types/lick";
-import { performLine } from "../audio/feel";
+import { performLine, wobble, type PlayedNote } from "../audio/feel";
+import {
+  bassKindFor, compKindFor, createElectricPiano, createSampledBass, type BassKind,
+} from "../audio/band-sound";
 import { buildComp, type CompHit } from "../audio/comping";
 import {
   buildBassLine, buildDrumPattern, defaultGrooveStyle, stepToTransportTime, GROOVE_SWING_SUBDIVISION,
@@ -73,8 +79,11 @@ export interface PlaySync {
 const SYNC_LEAD_SECONDS = 0.15;
 // Re-seek only past this error; smaller drift is inaudible and a seek is not free.
 const SYNC_TOLERANCE_SECONDS = 0.03;
-// The AI band is a mastered track; sit it under the live piano.
-const BED_DB = -7;
+// The AI band is a mastered track. A drummer alone sits up with the app's
+// instruments; a full band sits under the live piano.
+const BED_DB = { drums: -1.5, band: -7 } as const;
+// Each note of a comp chord is struck this long after the one below it (seconds), give or take.
+const COMP_ROLL_SECONDS = 0.009;
 
 interface UsePlaybackReturn {
   isPlaying: boolean;
@@ -144,6 +153,25 @@ export function usePlayback(
   const bassPartRef = useRef<Tone.Part | null>(null);
   const drumKitRef = useRef<DrumKit | null>(null);
   const grooveBassRef = useRef<GrooveBass | null>(null);
+  const sampledBassRef = useRef<Map<BassKind, GrooveBass>>(new Map());
+  const electricPianoRef = useRef<ReturnType<typeof createElectricPiano> | null>(null);
+  /** Which time round the loop this is (the room's pass in a jam room): each pass is played a little differently. */
+  const passRef = useRef<{ pass: number; from: number }[]>([{ pass: 0, from: 0 }]);
+  /** The pass an event at audio time `time` belongs to (a change takes effect at its own time, not when it is decided). */
+  const passAt = useCallback((time: number) => {
+    const changes = passRef.current;
+    for (let i = changes.length - 1; i >= 0; i--) if (time >= changes[i].from) return changes[i].pass;
+    return changes[0].pass;
+  }, []);
+  /** From audio time `from` on, play pass `pass` (0: from now on, forgetting earlier changes). */
+  const setPass = useCallback((pass: number, from = 0) => {
+    if (from <= 0) { passRef.current = [{ pass, from: 0 }]; return; }
+    // A later change replaces only what was due from its own time on; anything long past is dropped.
+    const kept = passRef.current.filter(c => c.from < from);
+    let first = 0; // the change in force a few seconds back: nothing earlier is ever asked for
+    kept.forEach((c, i) => { if (c.from <= from - 5) first = i; });
+    passRef.current = [...kept.slice(first), { pass, from }];
+  }, []);
   // Read inside scheduled callbacks so toggling a layer mid-loop is immediate.
   const clickRef = useRef(clickEnabled);
   const chordsRef = useRef(chordsEnabled);
@@ -214,7 +242,7 @@ export function usePlayback(
       synthRef.current = new T.PolySynth(T.Synth, {
         oscillator: { type: "triangle" },
         envelope: { attack: 0.005, decay: 0.3, sustain: 0.2, release: 0.8 },
-      }).connect(getMasterChain());
+      }).connect(getLeadChannel());
       // The triangle synth is louder than the sampled piano; trim it so the
       // fallback->sampler switch mid-session isn't a jarring volume drop.
       synthRef.current.volume.value = -12;
@@ -230,7 +258,7 @@ export function usePlayback(
       compSynthRef.current = new T.PolySynth(T.Synth, {
         oscillator: { type: "triangle" },
         envelope: { attack: 0.005, decay: 0.3, sustain: 0.2, release: 0.25 },
-      }).connect(getMasterChain());
+      }).connect(getPianoCompChannel());
       compSynthRef.current.volume.value = -12;
     }
     return compSynthRef.current;
@@ -373,8 +401,15 @@ export function usePlayback(
     const Tone = getTone();
     const transport = Tone.getTransport();
     const { beatsPerBar } = form();
-    // How the line is played: timing against the beat, dynamics, length and release.
-    const played = performLine(notesRef.current, lickRef.current?.genre ?? "jazz", GROOVE_SWING_SUBDIVISION[grooveStyleRef.current]);
+    // How the line is played: timing against the beat, dynamics, length and release, a little different each pass.
+    const notes = notesRef.current;
+    const genre = lickRef.current?.genre ?? "jazz";
+    const grid = GROOVE_SWING_SUBDIVISION[grooveStyleRef.current];
+    let performed: { pass: number; played: (PlayedNote | null)[] } | null = null;
+    const playedFor = (pass: number) => {
+      if (performed?.pass !== pass) performed = { pass, played: performLine(notes, genre, grid, pass) };
+      return performed.played;
+    };
 
     // Note times come from the duration sequence, as transport positions, so the
     // transport's swing and tempo apply to them.
@@ -385,7 +420,7 @@ export function usePlayback(
     const part = new Tone.Part((time, event: { note: Note; index: number }) => {
       const { note, index } = event;
       Tone.getDraw().schedule(() => { setCurrentNoteIndex(index); }, time);
-      const how = played[index];
+      const how = playedFor(passAt(time))[index];
       if (!how) return; // a rest moves the highlight and makes no sound
       // Read the live bpm so a tempo change mid-loop keeps everything in proportion.
       const beat = 60 / transport.bpm.value;
@@ -394,7 +429,7 @@ export function usePlayback(
 
     part.start(0);
     partRef.current = part;
-  }, [form, triggerMelody]);
+  }, [form, triggerMelody, passAt]);
 
   // --- Comp: rootless voicings that lead into each other, in the groove's rhythm ---
   const scheduleComp = useCallback(() => {
@@ -405,6 +440,17 @@ export function usePlayback(
     const Tone = getTone();
     const transport = Tone.getTransport();
     const { beatsPerBar, loopBeats } = form();
+    const genre = lickRef.current?.genre ?? "jazz";
+    let ep: ReturnType<typeof createElectricPiano> | null = null;
+    if (compKindFor(genre) === "electric-piano") {
+      if (!electricPianoRef.current) electricPianoRef.current = createElectricPiano(Tone, getMasterChain());
+      ep = electricPianoRef.current;
+      ep.startFx();
+    }
+    // Where the lick's notes start, so the hand lays out under a running line.
+    const lineSteps = noteOnsets(notesRef.current)
+      .filter((_, i) => notesRef.current[i].pitch !== "rest")
+      .map(beats => Math.round(beats * 4));
 
     const chordPart = new Tone.Part(
       (time, hit: CompHit) => {
@@ -416,17 +462,26 @@ export function usePlayback(
         if (hit.seamPush) seamPushRef.current = !muted;
         if (muted || (hit.tied && ringing)) return;
         const beat = 60 / transport.bpm.value;
-        // The low end belongs to the Bass toggle alone.
-        // Its own piano, so a chord ending never lets go of a melody note or a held key on the same pitch.
-        (isSamplerReady() ? getCompSampler() : getCompSynth())
-          .triggerAttackRelease(hit.pitches, Math.max(0.08, beat * (hit.lengthSteps / 4) * 0.95), time + COMP_LAG_BEATS * beat, hit.velocity);
+        // Its own instrument, so a chord ending never lets go of a melody note or a held key on the same pitch.
+        const voice = ep ?? (isSamplerReady() ? getCompSampler() : getCompSynth());
+        // Softer than written, never the same twice: a pianist's hand, not a sequencer's.
+        const pass = passAt(time);
+        // Now and then a pass leaves out one of the hits that only fill: the hand is listening, not looping.
+        if (hit.optional && wobble(hit.step, 29 + pass * 7) > 0.35) return;
+        const velocity = Math.min(1, Math.max(0.08, hit.velocity * 0.85 * (1 + 0.14 * wobble(hit.step, 11 + pass * 7))));
+        const length = Math.max(0.08, beat * (hit.lengthSteps / 4) * (0.82 + 0.13 * (wobble(hit.step, 13 + pass * 7) + 1) / 2));
+        // Rolled from the bottom up, a few milliseconds a note.
+        const roll = COMP_ROLL_SECONDS * (1 + 0.6 * wobble(hit.step, 17 + pass * 7));
+        hit.pitches.forEach((pitch, i) => {
+          voice.triggerAttackRelease(pitch, length - i * roll, time + COMP_LAG_BEATS * beat + i * roll, velocity * (i === hit.pitches.length - 1 ? 1 : 0.9));
+        });
       },
-      buildComp(grooveStyleRef.current, chords, loopBeats / beatsPerBar, beatsPerBar)
+      buildComp(grooveStyleRef.current, chords, loopBeats / beatsPerBar, beatsPerBar, lineSteps)
         .map(h => ({ ...h, time: stepToTransportTime(h.step, beatsPerBar) })),
     );
     chordPart.start(0);
     chordPartRef.current = chordPart;
-  }, [form, getCompSynth, bandCovers]);
+  }, [form, getCompSynth, bandCovers, passAt]);
 
   // --- Groove: synthesized drums + a bass line that follows the changes ---
   const scheduleGroove = useCallback(() => {
@@ -445,7 +500,14 @@ export function usePlayback(
     if (!drumKitRef.current) drumKitRef.current = createDrumKit(Tone, getMasterChain());
     if (!grooveBassRef.current) grooveBassRef.current = createGrooveBass(Tone, getMasterChain());
     const kit = drumKitRef.current;
-    const bassVoice = grooveBassRef.current;
+    // A sampled upright or electric bass for the genre; the synth bass stands in while its samples load.
+    const bassKind = bassKindFor(lickRef.current?.genre ?? "jazz");
+    let bassVoice = sampledBassRef.current.get(bassKind);
+    if (!bassVoice) {
+      bassVoice = createSampledBass(Tone, getMasterChain(), bassKind, grooveBassRef.current);
+      sampledBassRef.current.set(bassKind, bassVoice);
+    }
+    const bass = bassVoice;
 
     const drumPart = new Tone.Part(
       (time, hit: DrumHit) => {
@@ -461,14 +523,14 @@ export function usePlayback(
         if (!bassRef.current || bandCovers()) return;
         // A hair short of the slot so repeated roots re-articulate.
         const secs = Math.max(0.05, (60 / transport.bpm.value) * (hit.lengthSteps / 4) * 0.92);
-        bassVoice.trigger(hit.pitch, secs, time, hit.velocity);
+        bass.trigger(hit.pitch, secs, time, hit.velocity * (1 + 0.08 * wobble(hit.step, 23 + passAt(time) * 7)));
       },
       buildBassLine(style, lickRef.current?.chords ?? [], bars, beatsPerBar)
         .map(h => ({ ...h, time: stepToTransportTime(h.step, beatsPerBar) })),
     );
     bassPart.start(0);
     bassPartRef.current = bassPart;
-  }, [form, bandCovers]);
+  }, [form, bandCovers, passAt]);
 
   // --- AI band: one pass of the form from the bed, picking up `pos` seconds in ---
   // Each pass of the loop plays the next stretch of the recording, so a long
@@ -485,8 +547,9 @@ export function usePlayback(
     let player = bedPlayerRef.current;
     if (!player || player.buffer.get() !== bed.buffer || player.playbackRate !== bed.rate) {
       player?.dispose();
-      player = new Tone.Player(bed.buffer).connect(getMasterChain());
-      player.volume.value = BED_DB;
+      // The recording brings its own room: it joins the app's instruments on the master bus, after their reverb.
+      player = new Tone.Player(bed.buffer).connect(getMasterBus());
+      player.volume.value = BED_DB[bed.kind];
       // A take that came back slightly off-tempo is brought onto the room's tempo.
       player.playbackRate = bed.rate;
       player.fadeIn = 0.005;
@@ -552,11 +615,14 @@ export function usePlayback(
     // comes from the shared clock, so every player hears the same bars.
     syncBeatsRef.current = sync?.beats ?? null;
     bedPassRef.current = 0;
+    setPass(0); // in a room, set below from the same clock reading the start uses
     seamPushRef.current = false;
     transport.schedule((time) => {
       const beats = syncBeatsRef.current;
       // The callback runs a moment before the bar line, hence the one-beat margin.
-      playBed(time, beats ? Math.floor((beats() + 1) / loopBeats) : bedPassRef.current++);
+      const pass = beats ? Math.floor((beats() + 1) / loopBeats) : bedPassRef.current++;
+      setPass(pass, time);
+      playBed(time, pass);
     }, 0);
     scheduleMelody();
     scheduleComp();
@@ -604,6 +670,7 @@ export function usePlayback(
       const at = Tone.getContext().currentTime + SYNC_LEAD_SECONDS;
       const elapsed = (sync.beats() * 60) / bpm + SYNC_LEAD_SECONDS;
       const loopSeconds = (loopBeats * 60) / bpm;
+      setPass(Math.max(0, Math.floor(elapsed / loopSeconds)));
       if (elapsed <= 0) transport.start(at - elapsed, 0);
       else {
         transport.start(at, elapsed % loopSeconds);
@@ -615,7 +682,7 @@ export function usePlayback(
       transport.start();
     }
     setIsPlaying(true);
-  }, [tempo, swing, loopEnabled, form, scheduleMelody, scheduleComp, scheduleGroove, playBed, resume, getClickSynth, stop, stepStore]);
+  }, [tempo, swing, loopEnabled, form, scheduleMelody, scheduleComp, scheduleGroove, playBed, resume, getClickSynth, stop, stepStore, setPass]);
 
   const play = useCallback(() => { void start(); }, [start]);
   const playSynced = useCallback((sync: PlaySync) => { void start(sync); }, [start]);
@@ -636,9 +703,14 @@ export function usePlayback(
     if (ahead < -loopTicks / 2) ahead += loopTicks;
     const drift = ahead * secondsPerTick;
     // transport.ticks is the position at Tone's (look-ahead) now.
-    if (Math.abs(drift) > SYNC_TOLERANCE_SECONDS) transport.ticks = Math.round(expected + ctx.lookAhead / secondsPerTick) % loopTicks;
+    if (Math.abs(drift) > SYNC_TOLERANCE_SECONDS) {
+      transport.ticks = Math.round(expected + ctx.lookAhead / secondsPerTick) % loopTicks;
+      // A seek across the bar line skips the top-of-pass callback: take the room's pass from where it lands.
+      // ...from the moment the seek takes effect; notes already queued before it keep the old pass.
+      setPass(Math.floor((beats + ctx.lookAhead * transport.bpm.value / 60) / form().loopBeats), ctx.currentTime + ctx.lookAhead);
+    }
     return drift;
-  }, [form]);
+  }, [form, setPass]);
 
   // A different lick (e.g. today's lick arriving while the fallback plays)
   // never plays inside the previous lick's form, tempo or groove.
@@ -727,6 +799,7 @@ export function usePlayback(
   }, [noteOff]);
 
   useEffect(() => {
+    const sampledBass = sampledBassRef.current;
     return () => {
       stop();
       synthRef.current?.dispose();
@@ -739,6 +812,10 @@ export function usePlayback(
       drumKitRef.current = null;
       grooveBassRef.current?.dispose();
       grooveBassRef.current = null;
+      for (const b of sampledBass.values()) b.dispose();
+      sampledBass.clear();
+      electricPianoRef.current?.dispose();
+      electricPianoRef.current = null;
       bedPlayerRef.current?.dispose();
       bedPlayerRef.current = null;
     };

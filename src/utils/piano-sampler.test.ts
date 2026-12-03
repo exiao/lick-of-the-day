@@ -39,6 +39,14 @@ vi.mock("./tone-loader", () => {
       this.opts = opts;
     }
   }
+  // The rest of the master bus and the comp channel: plain nodes here.
+  class Node {
+    connect = vi.fn(() => this);
+    chain = vi.fn(() => this);
+    toDestination() {
+      return this;
+    }
+  }
   class Sampler {
     add = addSpy;
     connect = connectSpy;
@@ -53,6 +61,12 @@ vi.mock("./tone-loader", () => {
   }
   const fakeTone = {
     Limiter,
+    Compressor: Node,
+    Chebyshev: Node,
+    Filter: Node,
+    Gain: Node,
+    Panner: Node,
+    dbToGain: (db: number) => 10 ** (db / 20),
     Reverb,
     Sampler,
     ToneAudioBuffers,

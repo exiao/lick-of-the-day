@@ -17,6 +17,8 @@ export interface CompHit {
   seamPush?: boolean;
   /** The chord at the top of the form that `seamPush` plays early: not struck again while that push is ringing. */
   tied?: boolean;
+  /** A hit that only fills (no chord change, no push): a pass may leave it out. */
+  optional?: boolean;
 }
 
 const FLAT_NAMES = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"];
@@ -25,6 +27,7 @@ const name = (midi: number) => `${FLAT_NAMES[midi % 12]}${Math.floor(midi / 12) 
 /** The lowest voice sits in this octave (C3 to B3), which keeps the hand under the lick. */
 const LOW = 48;
 const CENTRE = 57;
+const TOP = 65;
 
 /**
  * Rootless left-hand shapes (semitones above the root), in the two inversions
@@ -85,9 +88,14 @@ export function voiceLead(chords: string[]): (number[] | null)[] {
   return chords.map((chord) => {
     const root = chordRootPc(chord);
     if (root === null) return null;
-    const options = placements(chord, root);
+    const all = placements(chord, root);
+    // Under the lick when any shape fits there; the smallest move among those.
+    const under = all.filter(v => v[v.length - 1] <= TOP);
+    const options = under.length > 0 ? under : all;
     const from = prev;
-    const cost = (v: number[]) => (from ? movement(from, v) : Math.abs(v.reduce((s, m) => s + m, 0) / v.length - CENTRE));
+    // A top voice above F4 starts to sit in the lick's register: allowed, but only when nothing else is close.
+    const cost = (v: number[]) => (from ? movement(from, v) : Math.abs(v.reduce((s, m) => s + m, 0) / v.length - CENTRE))
+      + 3 * Math.max(0, v[v.length - 1] - TOP);
     prev = options.reduce((best, v) => (cost(v) < cost(best) ? v : best));
     return prev;
   });
@@ -114,7 +122,17 @@ const RHYTHMS: Record<GrooveStyle, { a: Slot[]; b: Slot[] }> = {
   },
 };
 
-export function buildComp(style: GrooveStyle, chords: Chord[], bars: number, beatsPerBar: number): CompHit[] {
+/** Melody notes starting within this window round a comp hit make the line "busy" there. */
+const BUSY_BEFORE = 2;
+const BUSY_AFTER = 6;
+const BUSY_NOTES = 4;
+
+/**
+ * The comp for a form. `lineSteps` are the steps the lick's notes start on: where
+ * the line is running, the hand plays only the chord changes and the pushes and
+ * leaves the rest of the space to the soloist.
+ */
+export function buildComp(style: GrooveStyle, chords: Chord[], bars: number, beatsPerBar: number, lineSteps: number[] = []): CompHit[] {
   const stepsPerBar = beatsPerBar * 4;
   const total = bars * stepsPerBar;
   if (total <= 0) return [];
@@ -142,6 +160,10 @@ export function buildComp(style: GrooveStyle, chords: Chord[], bars: number, bea
   /** Steps from a bar line to the first chord change inside that bar (or a whole bar). */
   const clearAfter = (barLine: number) => (changes.find(c => c.step > barLine && c.step < barLine + stepsPerBar)?.step ?? barLine + stepsPerBar) - barLine;
   const rhythm = RHYTHMS[style];
+  const busy = (step: number) => lineSteps.filter(s => {
+    const d = (((s - step) % total) + total) % total;
+    return d < BUSY_AFTER || d >= total - BUSY_BEFORE;
+  }).length >= BUSY_NOTES;
   let pushed = -1; // the bar line a push is already holding a chord over
   for (let bar = 0; bar < bars; bar++) {
     const start = bar * stepsPerBar;
@@ -159,13 +181,19 @@ export function buildComp(style: GrooveStyle, chords: Chord[], bars: number, bea
         continue;
       }
       if (slot.pos === 0 && pushed === start) continue; // still ringing from the push
+      // Under a running line only the changes are struck.
+      const fill = !changes.some(c => c.step === step);
+      if (fill && busy(step)) continue;
       add(step, Math.min(slot.len, nextChange(step) - step), slot.vel, at(step));
+      if (fill && hits.length > 0 && hits[hits.length - 1].step === step) hits[hits.length - 1].optional = true;
     }
   }
   // Every change is heard: add the chord where no hit lands on it or pushes into it.
   for (const [i, change] of changes.entries()) {
-    const covered = hits.some(h => (h.step >= change.step - 2 && h.step <= change.step + 1 && h.pitches.join() === (voicings[i]?.map(name).join() ?? "")));
-    if (!covered) add(change.step, Math.min(4, nextChange(change.step) - change.step), 0.34, i);
+    const covering = hits.filter(h => (h.step >= change.step - 2 && h.step <= change.step + 1 && h.pitches.join() === (voicings[i]?.map(name).join() ?? "")));
+    // A hit that is how a change is heard is never left out.
+    for (const h of covering) delete h.optional;
+    if (covering.length === 0) add(change.step, Math.min(4, nextChange(change.step) - change.step), 0.34, i);
   }
   // The last bar pushed into the top of the form: from the second pass on, the
   // downbeat chord is already ringing and is not struck again.

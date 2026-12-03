@@ -122,8 +122,16 @@ audio and each pass of the loop starts on the room's clock.
 - The app's own parts are written like a player would play them:
   `src/audio/feel.ts` places each note of the lick against the beat (on-beat notes
   behind it, off-beats close to the drums), shapes its loudness, length and
-  release; `src/audio/comping.ts` plays rootless voicings that move by step from
-  chord to chord and push into each new chord an eighth early.
+  release, and swells each phrase towards its top note, a little differently on
+  every pass; `src/audio/comping.ts` plays rootless voicings no higher than F4 that move by
+  step from chord to chord, push into each new chord an eighth early, and lay out
+  to the changes alone under a running line. Chords are rolled a few milliseconds
+  a note.
+- The app's instruments (`src/audio/band-sound.ts`): a sampled bass (pizzicato
+  upright for jazz, blues and bossa; fingered electric for R&B and funk), and a
+  comp apart from the lead (a darker piano to one side, or an electric piano for
+  R&B and funk). They share one short room; that room and the AI drums meet on a
+  lightly compressed bus. Sample sources and licences: `public/samples/CREDITS.md`.
 - `functions/api/bed.ts` generates a bed and keeps the audio in KV for a day;
   `functions/api/bed/[id].ts` serves it. Each bed costs about $0.60, so the endpoint
   allows 5 a day per visitor and 60 a day in total, and refuses when it cannot count.

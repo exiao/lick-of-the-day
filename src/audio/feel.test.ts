@@ -86,5 +86,31 @@ describe("performLine", () => {
 
   it("plays the same line the same way every time", () => {
     expect(performLine(line, "jazz")).toEqual(performLine(line, "jazz"));
+    expect(performLine(line, "jazz", "8n", 3)).toEqual(performLine(line, "jazz", "8n", 3));
+  });
+
+  it("shapes a phrase with real dynamics: up to its peak and away, not one flat level", () => {
+    // A plain rising and falling run: a player swells into the top note and backs off.
+    const arc: Note[] = ["C4", "D4", "E4", "F4", "G4", "A4", "B4", "C5", "B4", "A4", "G4", "F4", "E4", "D4", "C4", "rest"].map(p => n(p, "8n"));
+    arc[arc.length - 1] = n("rest", "8n");
+    const v = performLine(arc, "jazz").slice(0, 15).map(p => p!.velocity);
+    // A swell of several decibels across the phrase (velocity is linear gain).
+    expect(20 * Math.log10(Math.max(...v) / Math.min(...v))).toBeGreaterThan(4);
+    const mean = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / xs.length;
+    expect(mean(v.slice(5, 10))).toBeGreaterThan(mean(v.slice(0, 3)) + 0.05);
+    expect(mean(v.slice(5, 10))).toBeGreaterThan(mean(v.slice(12, 15)) + 0.05);
+  });
+
+  it("plays each pass of the loop a little differently, keeping the timing rules", () => {
+    const passes = [0, 1, 2, 3].map(pass => performLine(line, "jazz", "8n", pass));
+    const velocities = passes.map(p => p.map(x => x?.velocity ?? 0).join());
+    expect(new Set(velocities).size).toBe(4);
+    for (const played of passes) {
+      for (const p of played) if (p) expect(p.lagBeats).toBeGreaterThanOrEqual(0);
+      expect(played[8]!.velocity).toBeLessThan(0.45);
+      const on = [0, 2, 4].map(i => played[i]!.lagBeats);
+      const off = [1, 3, 5].map(i => played[i]!.lagBeats);
+      expect(Math.min(...on)).toBeGreaterThan(Math.max(...off));
+    }
   });
 });

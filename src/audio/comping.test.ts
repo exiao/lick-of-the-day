@@ -20,9 +20,14 @@ describe("voiceLead", () => {
       expect(pcs(v!), c).toContain(third(c));
       expect(pcs(v!), c).toContain(seventh(c));
       if (!/b5/.test(c)) expect(pcs(v!), c).not.toContain(chordRootPc(c));
+      // Between C3 and F4: under a lick that lives around C4 to C6, not on top of it.
       expect(Math.min(...v!), c).toBeGreaterThanOrEqual(48);
-      expect(Math.max(...v!), c).toBeLessThanOrEqual(71);
+      expect(Math.max(...v!), c).toBeLessThanOrEqual(65);
     });
+  });
+
+  it("keeps the top voice under F4 even when a move from above would be smaller", () => {
+    for (const v of voiceLead(["Ebmaj7", "F#m7", "Bmaj7", "E7", "Abm7"])) expect(Math.max(...v!)).toBeLessThanOrEqual(65);
   });
 
   it("moves each voice by a step or less through ii-V-I: the 7th falls to the next 3rd", () => {
@@ -114,6 +119,29 @@ describe("buildComp", () => {
     // No push across the seam when the form ends on the chord it starts on.
     const still: Chord[] = [{ chord: "C7", bar: 1, beat: 1 }, { chord: "F7", bar: 2, beat: 1 }, { chord: "C7", bar: 3, beat: 1 }];
     for (const h of buildComp("swing", still, 4, 4)) expect(h.tied).toBeUndefined();
+  });
+
+  it("lays out under a busy line, but still sounds every chord", () => {
+    const busy = Array.from({ length: 32 }, (_, i) => i * 2); // running 8ths through all four bars
+    for (const style of ["swing", "backbeat", "pocket"] as const) {
+      const full = buildComp(style, iiVI, 4, 4);
+      const thin = buildComp(style, iiVI, 4, 4, busy);
+      expect(thin.length, style).toBeLessThan(full.length);
+      for (const [bar, c] of iiVI.entries()) {
+        const heard = thin.some(h => h.step >= bar * 16 - 2 && h.step < bar * 16 + 16 && h.pitches.map(midi).map(m => m % 12).includes(third(c.chord)));
+        expect(heard, `${style} ${c.chord}`).toBe(true);
+      }
+    }
+    // A line that rests leaves the comp its full rhythm.
+    expect(buildComp("swing", iiVI, 4, 4, [0, 16, 32, 48])).toEqual(buildComp("swing", iiVI, 4, 4));
+  });
+
+  it("never lets a pass leave out the only hit that sounds a chord", () => {
+    const late: Chord[] = [{ chord: "Cmaj7", bar: 1, beat: 1 }, { chord: "Dm7", bar: 2, beat: 2.5 }];
+    const hits = buildComp("pocket", late, 2, 4);
+    const dm7 = hits.filter(h => h.step >= 20 && h.step <= 23 && h.pitches.map(midi).map(m => m % 12).includes(5));
+    expect(dm7.length).toBeGreaterThan(0);
+    expect(dm7.some(h => !h.optional)).toBe(true);
   });
 
   it("has nothing to play without chords", () => {
