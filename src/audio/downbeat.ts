@@ -152,23 +152,27 @@ export function findTempo(samples: Float32Array, sampleRate: number, bpm: number
     return { best, phase, beat };
   };
   const fit = (tempo: number) => grid(tempo).best;
-  // A tempo the take is really at keeps the beat in the same place all the way
-  // through: in each of six stretches the grid sits within 15 ms of where it sat
-  // in the one before, within 25 ms of the first, and fits about as well as it
-  // does overall. A wrong tempo lines up with some beats, here and there.
+  // A tempo the take is really at has something on nearly every beat, all the
+  // way through: laid over each of six stretches, the one grid that fits the
+  // whole take finds an onset (within 15 ms) on most of its beats. Each stretch
+  // is judged on that one grid, so a drummer who moves an accent from the
+  // off-beat to the beat is still in time. A wrong tempo only meets the music
+  // every few beats (104 against a take at 91 agrees once in eight).
+  const struck = [...onsets].filter(v => v > 0).sort((x, y) => x - y);
+  const real = 0.2 * (struck[Math.floor(struck.length * 0.9)] ?? 0); // a fifth of a typical strong onset
   const holds = (tempo: number) => {
     const windows = 6;
     const size = Math.floor(frames / windows);
     const whole = grid(tempo);
-    const apart = (a: number, b: number) => Math.min(Math.abs(a - b), whole.beat - Math.abs(a - b));
-    let first = -1;
-    let before = -1;
     for (let w = 0; w < windows; w++) {
-      const here = grid(tempo, w * size, (w + 1) * size);
-      if (here.best < 0.6 * whole.best) return false;
-      if (before >= 0 && (apart(here.phase, before) > 3 || apart(here.phase, first) > 5)) return false;
-      if (first < 0) first = here.phase;
-      before = here.phase;
+      let beats = 0;
+      let met = 0;
+      for (let at = whole.phase + Math.ceil((w * size - whole.phase) / whole.beat) * whole.beat; at < (w + 1) * size; at += whole.beat, beats++) {
+        let near = 0;
+        for (let d = -3; d <= 3; d++) near = Math.max(near, onsets[Math.min(frames - 1, Math.max(0, Math.round(at) + d))]);
+        if (near > real) met++;
+      }
+      if (beats === 0 || met < 0.6 * beats) return false;
     }
     return true;
   };
