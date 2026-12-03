@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+import { findDownbeat } from "./downbeat";
+
+const SR = 22050;
+
+/** A drum loop: kick on beats one and three, snare on two and four, hats on the eighths. */
+function loop(bpm: number, firstDownbeat: number, seconds = 20): Float32Array {
+  const out = new Float32Array(Math.round(seconds * SR));
+  const beat = 60 / bpm;
+  const hit = (at: number, hz: number, decay: number, gain: number) => {
+    const start = Math.round(at * SR);
+    for (let i = 0; i < SR * 0.15 && start + i < out.length; i++) {
+      if (start + i >= 0) out[start + i] += gain * Math.sin((2 * Math.PI * hz * i) / SR) * Math.exp(-i / (SR * decay));
+    }
+  };
+  for (let b = -8; firstDownbeat + b * beat < seconds; b++) {
+    const at = firstDownbeat + b * beat;
+    const inBar = ((b % 4) + 4) % 4;
+    if (inBar === 0) hit(at, 55, 0.05, 1);
+    if (inBar === 2) hit(at, 55, 0.05, 0.7);
+    if (inBar === 1 || inBar === 3) hit(at, 1800, 0.02, 0.6);
+    hit(at, 7000, 0.006, 0.25);
+    hit(at + beat / 2, 7000, 0.006, 0.25);
+  }
+  return out;
+}
+
+describe("findDownbeat", () => {
+  it("finds beat one to within 10 ms, wherever in the bar the audio starts", () => {
+    for (const [bpm, at] of [[90, 0.37], [80, 0.02], [120, 1.2], [66, 2.9]] as const) {
+      const bar = 240 / bpm;
+      const found = findDownbeat(loop(bpm, at), SR, bpm);
+      // Any bar line is a correct answer; measure the distance to the nearest one.
+      const off = ((found - at) % bar + bar) % bar;
+      expect(Math.min(off, bar - off), `${bpm} BPM, beat one at ${at}s, found ${found.toFixed(3)}s`).toBeLessThan(0.01);
+    }
+  });
+
+  it("does not mistake the louder backbeat for beat one", () => {
+    const bpm = 100;
+    const found = findDownbeat(loop(bpm, 0.5), SR, bpm);
+    const beatsFromOne = ((found - 0.5) / (60 / bpm)) % 4;
+    expect(Math.round((beatsFromOne + 4) % 4) % 4).toBe(0);
+  });
+
+  it("answers zero for audio too short to hold two bars", () => {
+    expect(findDownbeat(new Float32Array(SR), SR, 90)).toBe(0);
+  });
+});

@@ -97,6 +97,32 @@ Deploying adds the `JamRoom` class through migration `v2` in the cron worker's
 `wrangler.toml`; the worker must deploy before Pages (the deploy script already
 does this).
 
+## AI band
+
+"Call the band" (under the groove controls, solo or in a room) generates a backing
+track for the lick on screen and loops it under the live piano. While it plays, the
+built-in drums, bass and comp stand down. In a room the band is shared: everyone
+loads the same audio and each pass of the loop starts on the room's clock.
+
+- The music model (ElevenLabs Music v2.5 through fal) is asked for the lick's genre,
+  key and exact tempo. It holds the tempo (measured within 0.1%), so the audio is
+  never stretched: the band plays at one tempo, and changing the tempo sends it home.
+  It does not follow the lick's chord chart, only its key.
+- `functions/api/bed.ts` generates a bed and keeps the audio in KV for a day;
+  `functions/api/bed/[id].ts` serves it. Each bed costs about $0.60, so the endpoint
+  allows 5 a day per visitor and 60 a day in total, and refuses when it cannot count.
+- The browser finds beat one (`src/audio/downbeat.ts`) and `usePlayback` plays one
+  pass of the form per loop, moving through the recording.
+- Needs a `FAL_KEY` secret on the Pages project. Without it the button answers
+  "The band is not set up here".
+
+```bash
+# real model, locally: functions on :8788, the app on :4190 pointed at them
+CLOUDFLARE_INCLUDE_PROCESS_ENV=true npx wrangler pages dev dist --port 8788
+LICK_API_ORIGIN=http://127.0.0.1:8788 npx vite preview --port 4190
+npm run qa:jam    # includes the band in a room, against a fixture bed (no model call)
+```
+
 ## Deployment
 
 ### Cloudflare Pages (primary)

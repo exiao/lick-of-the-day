@@ -93,6 +93,25 @@ async function playheadGap(a: Page, b: Page) {
   return { median: gaps[Math.floor(gaps.length / 2)], max: gaps[gaps.length - 1], steps: gaps.length };
 }
 
+/** How strongly one frequency sounds in this page's audio output over `ms` (0 = absent). */
+const pilot = (page: Page, hz: number, ms: number) => page.evaluate(async ([f, duration]) => {
+  const tap = (window as unknown as { __tap?: AnalyserNode }).__tap;
+  if (!tap) return 0;
+  const samples = new Float32Array(2048);
+  const w = (2 * Math.PI * f) / tap.context.sampleRate;
+  let best = 0;
+  const end = performance.now() + duration;
+  while (performance.now() < end) {
+    tap.getFloatTimeDomainData(samples);
+    let re = 0;
+    let im = 0;
+    for (let i = 0; i < samples.length; i++) { re += samples[i] * Math.cos(w * i); im += samples[i] * Math.sin(w * i); }
+    best = Math.max(best, (2 * Math.hypot(re, im)) / samples.length);
+    await new Promise(r => setTimeout(r, 20));
+  }
+  return best;
+}, [hz, ms] as const);
+
 const stats = (values: number[]) => {
   const sorted = [...values].sort((x, y) => x - y);
   return { n: sorted.length, min: sorted[0], median: sorted[Math.floor(sorted.length / 2)], max: sorted[sorted.length - 1] };
@@ -256,4 +275,51 @@ test('multiplayer-jam-room', async ({ browser, request }, info) => {
   await writeFile(`${OUT}/evidence.json`, JSON.stringify(evidence, null, 2));
   await info.attach('evidence', { body: JSON.stringify(evidence, null, 2), contentType: 'application/json' });
   console.log(JSON.stringify(evidence, null, 2));
+});
+
+// The AI band: one player calls it, everyone gets the same backing track on the
+// room's clock, the built-in band stands down, and a new tempo sends it home.
+// The loopback fixture stands in for the paid music model (see qa/service.ts).
+test('jam-room-ai-band', async ({ browser, request }) => {
+  await mkdir(OUT, { recursive: true });
+  expect((await request.post('http://127.0.0.1:4319/__qa/scenario?daily=healthy')).ok()).toBe(true);
+  const nina = await player(browser, 'Nina');
+  await nina.page.goto('/');
+  await readyLick(nina.page, EXPECTED.daily.title);
+  await nina.page.getByRole('button', { name: 'Jam together' }).click();
+  await enter(nina.page);
+  const miles = await player(browser, 'Miles');
+  await miles.page.goto(nina.page.url());
+  await enter(miles.page);
+  await others(nina.page, ['Miles']);
+
+  const tempo = (page: Page) => page.getByRole('slider', { name: 'Tempo' });
+  const bandOn = (page: Page) => page.getByRole('button', { name: 'AI band', pressed: true });
+  await nina.page.getByRole('button', { name: 'Call the band' }).click();
+  for (const p of [nina, miles]) await expect(bandOn(p.page)).toBeVisible();
+  await expect(miles.page.getByRole('button', { name: 'Drums' })).toBeDisabled();
+  expect(await tempo(miles.page).getAttribute('aria-valuenow')).toBe(await tempo(nina.page).getAttribute('aria-valuenow'));
+
+  // Miles presses Play: the bed (marked by its 3 kHz pilot tone) plays in both windows.
+  expect(await pilot(miles.page, 3000, 300), 'no bed before Play').toBeLessThan(0.002);
+  await miles.page.getByRole('button', { name: 'Play', exact: true }).click();
+  await expect(nina.page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  for (const p of [nina, miles]) {
+    await expect.poll(() => pilot(p.page, 3000, 400), { message: `${p.name} hears the band` }).toBeGreaterThan(0.01);
+  }
+  await miles.page.screenshot({ path: `${OUT}/05-ai-band.png` });
+
+  // Any player changing the tempo sends the band home for everyone, mid-loop.
+  await tempo(miles.page).focus();
+  await miles.page.keyboard.press('ArrowUp');
+  for (const p of [nina, miles]) {
+    await expect(p.page.getByRole('button', { name: 'Call the band' })).toBeVisible();
+    await expect(p.page.getByRole('button', { name: 'Drums' })).toBeEnabled();
+    await expect.poll(() => pilot(p.page, 3000, 400), { message: `${p.name}: band gone` }).toBeLessThan(0.002);
+    await expect(p.page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  }
+  for (const p of [nina, miles]) {
+    expect(p.errors, `${p.name}: no uncaught errors`).toEqual([]);
+    await p.context.close();
+  }
 });

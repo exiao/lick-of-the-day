@@ -85,13 +85,18 @@ export class LickCoordinator {
     }
 
     if (path === "/rate-limit/admit") {
+      // Callers with a tighter budget (paid band beds) pass their own ceiling and window.
+      const query = new URL(request.url).searchParams;
+      const max = Number(query.get("max")) || RATE_LIMIT_MAX;
+      const hours = Number(query.get("hours")) || 2;
       const admitted = await this.state.storage.transaction(async (txn) => {
         const current = (await txn.get<number>("count")) ?? 0;
-        if (current >= RATE_LIMIT_MAX) return false;
+        if (current >= max) return false;
         await txn.put("count", current + 1);
         return true;
       });
-      if (admitted) await this.state.storage.setAlarm(Date.now() + 2 * 60 * 60 * 1000);
+      // Clean up once the caller's window (named in this object's id) is over.
+      if (admitted) await this.state.storage.setAlarm(Date.now() + hours * 60 * 60 * 1000);
       return new Response(null, { status: admitted ? 204 : 429 });
     }
 

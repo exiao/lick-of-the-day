@@ -32,6 +32,8 @@ import { beatsSince, type JamPeer } from "../functions/_shared/jam";
 import { GROOVE_STYLES, type GrooveStyle } from "./audio/groove";
 import { parseLick } from "./utils/lick-validation";
 import { unlockAudio } from "./utils/audio-unlock";
+import { callBand, loadBed } from "./audio/bed";
+import type { Bed } from "../functions/_shared/bed";
 
 const STUDIO_SETS: StudioSet[] = [
   { id: "soul", title: "R&B / soul set", blurb: "Syncopated call-and-response phrases that leave room for the groove.", licks: SOUL_LICKS },
@@ -131,7 +133,29 @@ function App() {
     [lick.notes, lick.bars, lick.timeSignature, notesPending],
   );
 
-  const playback = usePlayback(lick.notes, lick.tempo, { id: lick.id, swing: lick.swing, chords: lick.chords, timeSignature: lick.timeSignature, genre: lick.genre });
+  // --- AI band: a generated backing track for this lick. In a room it is the
+  // room's (everyone loads the same audio); on your own it is local state. ---
+  const [soloBed, setSoloBed] = useState<{ lick: string; bed: Bed } | null>(null);
+  const bedInfo: Bed | null = inRoom
+    ? (roomSynced ? shared.bed ?? null : null)
+    : soloBed?.lick === sourceLick.id ? soloBed.bed : null;
+  const [bedBuffer, setBedBuffer] = useState<{ id: string; buffer: AudioBuffer } | null>(null);
+  const [band, setBand] = useState<{ calling: boolean; error: string | null }>({ calling: false, error: null });
+  const bedLoaded = bedInfo !== null && bedBuffer?.id === bedInfo.id;
+  useEffect(() => {
+    if (!bedInfo || bedLoaded) return;
+    let live = true;
+    loadBed(bedInfo)
+      .then(({ id, buffer }) => { if (live) setBedBuffer({ id, buffer }); })
+      .catch(err => { if (live) setBand({ calling: false, error: err instanceof Error ? err.message : "The band's audio would not load." }); });
+    return () => { live = false; };
+  }, [bedInfo, bedLoaded]);
+  const bed = useMemo(
+    () => (bedInfo && bedBuffer?.id === bedInfo.id ? { ...bedInfo, buffer: bedBuffer.buffer } : null),
+    [bedInfo, bedBuffer],
+  );
+
+  const playback = usePlayback(lick.notes, lick.tempo, { id: lick.id, swing: lick.swing, chords: lick.chords, timeSignature: lick.timeSignature, genre: lick.genre }, bed);
   const practice = usePracticeMode(lick.notes);
   const narrow = useMediaQuery("(max-width: 640px)");
   const pianoRange = computePianoRange(lick.notes, { compact: narrow });
@@ -155,7 +179,34 @@ function App() {
   }, [noteOn, noteOff]);
 
   // Band controls: in a room every change also goes to the room.
-  const changeTempo = useCallback((bpm: number) => { setTempo(bpm); if (inRoom) jamSet({ tempo: bpm }); }, [inRoom, jamSet, setTempo]);
+  // The band plays at one tempo, so a different tempo sends it home (the room applies the same rule).
+  const changeTempo = useCallback((bpm: number) => {
+    setTempo(bpm);
+    if (inRoom) jamSet({ tempo: bpm });
+    else setSoloBed(prev => (prev && prev.bed.bpm !== bpm ? null : prev));
+  }, [inRoom, jamSet, setTempo]);
+
+  const bandTempo = playback.tempo;
+  const handleCallBand = useCallback(async () => {
+    setBand({ calling: true, error: null });
+    try {
+      const { buffer, ...info } = await callBand({ genre: lick.genre, key: lick.key, tempo: Math.round(bandTempo), bars: lick.bars });
+      setBedBuffer({ id: info.id, buffer });
+      // Named for the lick it was made for: a room that has moved on refuses it.
+      if (inRoom) jamSet({ bed: info }, sourceLick.id);
+      else {
+        setSoloBed({ lick: sourceLick.id, bed: info });
+        setTempo(info.bpm);
+      }
+      setBand({ calling: false, error: null });
+    } catch (err) {
+      setBand({ calling: false, error: err instanceof Error ? err.message : "The band could not make it. Try again." });
+    }
+  }, [lick.genre, lick.key, lick.bars, bandTempo, inRoom, jamSet, sourceLick.id, setTempo]);
+  const handleDismissBand = useCallback(() => {
+    if (inRoom) jamSet({ bed: null }, sourceLick.id);
+    else setSoloBed(null);
+  }, [inRoom, jamSet, sourceLick.id]);
   const changeSwing = useCallback((amount: number) => { setSwing(amount); if (inRoom) jamSet({ swing: amount }); }, [inRoom, jamSet, setSwing]);
   const changeGroove = useCallback((style: GrooveStyle) => { setGrooveStyle(style); if (inRoom) jamSet({ groove: style }); }, [inRoom, jamSet, setGrooveStyle]);
   const changeDrums = useCallback((on: boolean) => { setDrumsEnabled(on); if (inRoom) jamSet({ drums: on }); }, [inRoom, jamSet, setDrumsEnabled]);
@@ -217,7 +268,7 @@ function App() {
   // late, wherever the loop is now), and stop when anyone stops.
   // While the connection is down the band stops here (Stop could not reach the
   // room); on reconnect it rejoins the loop wherever the room is.
-  const roomPlaying = roomSynced && audioReady && !notesPending && jam.status === "open" && shared.playing;
+  const roomPlaying = roomSynced && audioReady && !notesPending && jam.status === "open" && shared.playing && (!bedInfo || bedLoaded);
   const roomStartAt = shared?.startAt ?? 0;
   const roomTempo = shared?.tempo ?? 0;
   const startRoomTransport = useEffectEvent(() => {
@@ -560,6 +611,11 @@ function App() {
           onBassToggle={changeBass}
           chordsEnabled={playback.chordsEnabled}
           onChordsToggle={changeChords}
+          band={band.calling ? "calling" : !bedInfo ? "off" : bedLoaded ? "on" : "loading"}
+          bandNote={band.error ?? (lick.timeSignature === "4/4" ? null : "The band only plays 4/4 licks.")}
+          bandAvailable={lick.timeSignature === "4/4" && !notesPending && (!inRoom || roomSynced)}
+          onBandCall={handleCallBand}
+          onBandDismiss={handleDismissBand}
         />
 
         <div className="flex flex-col gap-3 border-t border-[var(--plate-lo)] pt-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
