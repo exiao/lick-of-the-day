@@ -490,8 +490,17 @@ export function usePlayback(
       bedPlayerRef.current = player;
     }
     const stretch = ((pass % stretches) + stretches) % stretches;
-    player.start(time, bed.offset + stretch * formSeconds + pos, Math.max(0.05, formSeconds - pos));
-    bedOnRef.current = true;
+    const from = bed.offset + stretch * formSeconds + pos;
+    // A bed that claims more bars than its audio holds (it is described by another
+    // player) has nothing to play here: leave the built-in band on.
+    if (from >= bed.buffer.duration - 0.05) return;
+    try {
+      player.start(time, from, Math.max(0.05, formSeconds - pos));
+      bedOnRef.current = true;
+    } catch (err) {
+      // Never let the band take the rest of this tick's notes down with it.
+      console.warn("[band] could not start this pass:", err);
+    }
   }, [form]);
 
   /** Resume a paused transport; the band picks its pass back up where it stopped. */
@@ -590,8 +599,9 @@ export function usePlayback(
       if (elapsed <= 0) transport.start(at - elapsed, 0);
       else {
         transport.start(at, elapsed % loopSeconds);
-        // Joining mid-pass: the band comes in where the room already is.
-        playBed(at, Math.floor(elapsed / loopSeconds), elapsed % loopSeconds);
+        // Joining mid-pass: the band comes in where the room already is. Right on
+        // the bar line, the top-of-pass callback starts it instead.
+        if (elapsed % loopSeconds > 0.05) playBed(at, Math.floor(elapsed / loopSeconds), elapsed % loopSeconds);
       }
     } else {
       transport.start();

@@ -149,9 +149,14 @@ function App() {
     if (!bedInfo || bedLoaded) return;
     let live = true;
     loadBed(bedInfo)
-      .then(({ id, buffer }) => { if (live) setBedBuffer({ id, buffer }); })
+      .then(({ id, buffer }) => {
+        if (!live) return;
+        setBedBuffer({ id, buffer });
+        setBand(prev => ({ ...prev, error: null }));
+      })
       .catch(err => {
-        if (live) setBand({ calling: false, failed: bedInfo.id, error: err instanceof Error ? err.message : "The band's audio would not load." });
+        // Leaves `calling` alone: this window may have its own request in flight.
+        if (live) setBand(prev => ({ ...prev, failed: bedInfo.id, error: err instanceof Error ? err.message : "The band's audio would not load." }));
       });
     return () => { live = false; };
   }, [bedInfo, bedLoaded]);

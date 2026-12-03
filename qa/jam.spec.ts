@@ -112,6 +112,29 @@ const pilot = (page: Page, hz: number, ms: number) => page.evaluate(async ([f, d
   return best;
 }, [hz, ms] as const);
 
+/** Average level of this page's output between 4 and 5.5 kHz over `ms`: where drum noise lives. */
+const hiss = (page: Page, ms: number) => page.evaluate(async (duration) => {
+  const tap = (window as unknown as { __tap?: AnalyserNode }).__tap;
+  if (!tap) return 0;
+  const samples = new Float32Array(2048);
+  let total = 0;
+  let frames = 0;
+  const end = performance.now() + duration;
+  while (performance.now() < end) {
+    tap.getFloatTimeDomainData(samples);
+    for (const hz of [4100, 4400, 4700, 5000, 5300]) {
+      const w = (2 * Math.PI * hz) / tap.context.sampleRate;
+      let re = 0;
+      let im = 0;
+      for (let i = 0; i < samples.length; i++) { re += samples[i] * Math.cos(w * i); im += samples[i] * Math.sin(w * i); }
+      total += Math.hypot(re, im) / samples.length;
+    }
+    frames++;
+    await new Promise(r => setTimeout(r, 12));
+  }
+  return total / Math.max(1, frames);
+}, ms);
+
 const stats = (values: number[]) => {
   const sorted = [...values].sort((x, y) => x - y);
   return { n: sorted.length, min: sorted[0], median: sorted[Math.floor(sorted.length / 2)], max: sorted[sorted.length - 1] };
@@ -308,6 +331,9 @@ test('jam-room-ai-band', async ({ browser, request }) => {
     await expect.poll(() => pilot(p.page, 3000, 400), { message: `${p.name} hears the band` }).toBeGreaterThan(0.01);
   }
   await miles.page.screenshot({ path: `${OUT}/05-ai-band.png` });
+  // The built-in drums are noise (snare, hats) and the fixture bed is three pure
+  // tones, so energy at 4.5 kHz means the built-in kit is still playing.
+  const kitWithBand = await hiss(miles.page, 5000);
 
   // Any player changing the tempo sends the band home for everyone, mid-loop.
   await tempo(miles.page).focus();
@@ -318,6 +344,9 @@ test('jam-room-ai-band', async ({ browser, request }) => {
     await expect.poll(() => pilot(p.page, 3000, 400), { message: `${p.name}: band gone` }).toBeLessThan(0.002);
     await expect(p.page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
   }
+  const kitAlone = await hiss(miles.page, 5000);
+  // Measured over repeated runs: about 0.0003 with the band (piano overtones only) against 0.0009 with the kit.
+  expect(kitWithBand, 'the built-in kit sat out while the band played').toBeLessThan(kitAlone / 1.8);
   for (const p of [nina, miles]) {
     expect(p.errors, `${p.name}: no uncaught errors`).toEqual([]);
     await p.context.close();
