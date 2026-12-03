@@ -1,0 +1,108 @@
+[
+ {
+  "label": "vamp",
+  "id": "b980eb0434d64449ae6d",
+  "chart": "Cm9,F13,Cm9,F13",
+  "asked": 84,
+  "heard": 84,
+  "fit": 0.5,
+  "shiftBeats": 0,
+  "swing": null
+ },
+ {
+  "label": "jazz",
+  "id": "c84db25ecc9c48049b47",
+  "chart": "Gm7,C7,Fmaj7,Fmaj7",
+  "asked": 132,
+  "heard": 132,
+  "fit": 0.25,
+  "shiftBeats": 2,
+  "swing": 0.6731188430700108
+ },
+ {
+  "label": "jazz",
+  "id": "21547ec01b734e918ae5",
+  "chart": "Gm7,C7,Fmaj7,Fmaj7",
+  "asked": 132,
+  "heard": 132,
+  "fit": 0,
+  "shiftBeats": 0,
+  "swing": 0.6867653323918935
+ },
+ {
+  "label": "blues",
+  "id": "00e2450c191c4cbb86b7",
+  "chart": "Bb7,Eb7,Bb7,F7",
+  "asked": 90,
+  "heard": 90,
+  "fit": 0.25,
+  "shiftBeats": 10,
+  "swing": 0.5004549294293624
+ },
+ {
+  "label": "jazz-drums",
+  "kind": "drums",
+  "id": "aef36b4d734249238241",
+  "chart": "Gm7,C7,Fmaj7,Fmaj7",
+  "asked": 132,
+  "heard": 132,
+  "fit": 0.33,
+  "shiftBeats": 10,
+  "swing": 0.5
+ },
+ {
+  "label": "jazz-drums",
+  "kind": "drums",
+  "id": "350298975178490086d9",
+  "chart": "Gm7,C7,Fmaj7,Fmaj7",
+  "asked": 132,
+  "heard": 132,
+  "fit": 0.36,
+  "shiftBeats": 12,
+  "swing": 0.6645067772859682
+ },
+ {
+  "label": "blues-drums",
+  "kind": "drums",
+  "id": "dad066f601e34318a272",
+  "chart": "Bb7,Eb7,Bb7,F7",
+  "asked": 90,
+  "heard": 90,
+  "fit": 0.22,
+  "shiftBeats": 2,
+  "swing": 0.5024032606225991
+ },
+ {
+  "label": "jazz-drums-v3",
+  "kind": "drums",
+  "id": "b9fe427b726647e08389",
+  "chart": "Gm7,C7,Fmaj7,Fmaj7",
+  "asked": 132,
+  "heard": 132,
+  "fit": 0.17,
+  "shiftBeats": 12,
+  "swing": 0.7334094543218997
+ },
+ {
+  "label": "jazz-drums-v3",
+  "kind": "drums",
+  "id": "7e482d4a918f4ce49a60",
+  "chart": "Gm7,C7,Fmaj7,Fmaj7",
+  "asked": 132,
+  "heard": 132,
+  "fit": 0.2,
+  "shiftBeats": 8,
+  "swing": 0.5056430808234738
+ },
+ {
+  "label": "blues-drums-v3",
+  "kind": "drums",
+  "id": "de60485fdbf6441aa9d2",
+  "chart": "Bb7,Eb7,Bb7,F7",
+  "asked": 90,
+  "heard": 90,
+  "fit": 0.19,
+  "shiftBeats": 14,
+  "swing": 0.5141895088392172
+ }
+]
