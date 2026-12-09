@@ -97,6 +97,56 @@ Deploying adds the `JamRoom` class through migration `v2` in the cron worker's
 `wrangler.toml`; the worker must deploy before Pages (the deploy script already
 does this).
 
+## AI band
+
+"Call the band" (under the groove controls, solo or in a room) generates a drum
+track for the lick on screen and loops it under the live piano. The AI plays the
+drums; the app plays the bass and the comp from the lick's chord chart, so the
+harmony is always the lick's. In a room the band is shared: everyone loads the same
+audio and each pass of the loop starts on the room's clock.
+
+- The music model (ElevenLabs Music v2.5 through fal) is asked for a drummer in the
+  lick's genre at its exact tempo. The browser checks the tempo it came back at
+  (`findTempo`; a take a beat a minute off is played a touch faster or slower to
+  land on the room's tempo), finds beat one (`src/audio/downbeat.ts`), and measures
+  where the drummer's off-beats fall (`measureSwing` in `src/audio/listen.ts`). While
+  the bed plays, the lick, bass and comp swing by that amount and the swing knob is
+  locked; it returns to its own setting when the band goes home.
+- What a bed is (drums or full band) is read from its id, which only the endpoint
+  makes, so a player in a room cannot relabel one.
+- A full AI band (drums, bass and keys in one recording) does not follow a chord
+  chart: told the exact chords, 0 of 9 measured takes played them. It is still
+  there behind a trial switch, `?band=band` (kept only when `chordFit` hears the
+  lick's roots and thirds in it) and `?band=auto` (full band, falling back to
+  drums). The default is `?band=drums`.
+- The app's own parts are written like a player would play them:
+  `src/audio/feel.ts` places each note of the lick against the beat (on-beat notes
+  behind it, off-beats close to the drums), shapes its loudness, length and
+  release, and swells each phrase towards its top note, a little differently on
+  every pass; `src/audio/comping.ts` plays rootless voicings no higher than F4 that move by
+  step from chord to chord, push into each new chord an eighth early, and lay out
+  to the changes alone under a running line. Chords are rolled a few milliseconds
+  a note.
+- The app's instruments (`src/audio/band-sound.ts`): a sampled bass (pizzicato
+  upright for jazz, blues and bossa; fingered electric for R&B and funk), and a
+  comp apart from the lead (a darker piano to one side, or an electric piano for
+  R&B and funk). They share one short room; that room and the AI drums meet on a
+  lightly compressed bus. Sample sources and licences: `public/samples/CREDITS.md`.
+- `functions/api/bed.ts` generates a bed and keeps the audio in KV for a day;
+  `functions/api/bed/[id].ts` serves it. Each bed costs about $0.60, so the endpoint
+  allows 5 a day per visitor and 60 a day in total, and refuses when it cannot count.
+- The browser finds beat one (`src/audio/downbeat.ts`) and `usePlayback` plays one
+  pass of the form per loop, moving through the recording.
+- Needs a `FAL_KEY` secret on the Pages project. Without it the button answers
+  "The band is not set up here".
+
+```bash
+# real model, locally: functions on :8788, the app on :4190 pointed at them
+CLOUDFLARE_INCLUDE_PROCESS_ENV=true npx wrangler pages dev dist --port 8788
+LICK_API_ORIGIN=http://127.0.0.1:8788 npx vite preview --port 4190
+npm run qa:jam    # includes the band in a room, against a fixture bed (no model call)
+```
+
 ## Deployment
 
 ### Cloudflare Pages (primary)

@@ -25,6 +25,8 @@ export interface DrumKit {
 
 export interface GrooveBass {
   trigger(pitch: string, durationSec: number, time: number, velocity: number): void;
+  /** Trim the output by `db` (0 = as set) from `time`; a voice without one ignores it. */
+  setTrim?(db: number, time: number): void;
   dispose(): void;
 }
 
@@ -39,8 +41,14 @@ const EPS = 0.0005;
 
 class MonotonicClock {
   private last = -Infinity;
+  private readonly now: () => number;
+  constructor(now: () => number = () => -Infinity) {
+    this.now = now;
+  }
   next(time: number): number {
-    const t = time <= this.last ? this.last + EPS : time;
+    // A hit already late (a busy main thread) is played now, as Tone would: but
+    // two late hits in one tick must not both land on the same "now".
+    const t = Math.max(time, this.now(), this.last + EPS);
     this.last = t;
     return t;
   }
@@ -138,10 +146,13 @@ export function createDrumKit(T: ToneNS, destination: Tone.InputNode, opts: Groo
   }));
   ride.connect(level(-20));
 
+  const now = () => T.getContext().currentTime;
+  // One clock for both hats: a closed hat after a late open one still lands after it and chokes it.
+  const hats = new MonotonicClock(now);
   const clocks: Record<DrumVoice, MonotonicClock> = {
-    kick: new MonotonicClock(), snare: new MonotonicClock(), ghost: new MonotonicClock(),
-    hat: new MonotonicClock(), openHat: new MonotonicClock(), rim: new MonotonicClock(),
-    ride: new MonotonicClock(),
+    kick: new MonotonicClock(now), snare: new MonotonicClock(now), ghost: new MonotonicClock(now),
+    hat: hats, openHat: hats, rim: new MonotonicClock(now),
+    ride: new MonotonicClock(now),
   };
 
   let disposed = false;
@@ -234,7 +245,7 @@ export function createGrooveBass(T: ToneNS, destination: Tone.InputNode, opts: G
     return f;
   };
 
-  const clock = new MonotonicClock();
+  const clock = new MonotonicClock(() => T.getContext().currentTime);
   let disposed = false;
 
   return {

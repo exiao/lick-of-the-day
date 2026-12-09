@@ -7,6 +7,7 @@
 // instruments from the shared state below.
 import { checkLick } from "./validate";
 import { DURATION_BEATS } from "./durations";
+import { cleanBed, type Bed } from "./bed";
 
 export const JAM_COLORS = ["#e2553d", "#1f9d73", "#7a5be0", "#d98a12", "#0f8fb3", "#b3479c", "#5c7a1f", "#c2255c"];
 export const MAX_PEERS = JAM_COLORS.length;
@@ -38,6 +39,8 @@ export interface JamShared {
   swing: number;
   /** Groove style, or null for the lick's own default. */
   groove: string | null;
+  /** The AI band's backing track, or null for the built-in drums, bass and comp. */
+  bed: Bed | null;
   drums: boolean;
   bass: boolean;
   chords: boolean;
@@ -74,7 +77,7 @@ export type ServerMessage =
   | { t: "sync"; state: JamShared };
 
 export function emptyShared(): JamShared {
-  return { lick: null, notes: null, tempo: 100, swing: 0, groove: null, drums: true, bass: true, chords: true, playing: false, startAt: 0 };
+  return { lick: null, notes: null, tempo: 100, swing: 0, groove: null, bed: null, drums: true, bass: true, chords: true, playing: false, startAt: 0 };
 }
 
 export function cleanName(value: unknown): string {
@@ -138,6 +141,10 @@ export function cleanPatch(raw: unknown): JamPatch {
   if (isNum(p.tempo) && p.tempo >= 40 && p.tempo <= 240) patch.tempo = Math.round(p.tempo);
   if (isNum(p.swing) && p.swing >= 0 && p.swing <= 1) patch.swing = p.swing;
   if (p.groove === null || (typeof p.groove === "string" && /^[a-z]{1,16}$/.test(p.groove))) patch.groove = p.groove;
+  if ("bed" in p) {
+    const bed = cleanBed(p.bed);
+    if (bed !== undefined) patch.bed = bed;
+  }
   for (const key of ["drums", "bass", "chords", "playing"] as const) {
     if (typeof p[key] === "boolean") patch[key] = p[key];
   }
@@ -155,8 +162,13 @@ export function applyPatch(state: JamShared, patch: JamPatch, now: number): { st
     out.tempo = patch.tempo ?? Math.round(lick.tempo as number);
     out.swing = patch.swing ?? (isNum(lick.swing) ? Math.min(1, Math.max(0, lick.swing)) : 0);
     out.groove = patch.groove ?? null;
+    out.bed = patch.bed ?? null;
     out.playing = false;
   }
+  // The band plays at one tempo: calling it sets the room's tempo, and a
+  // different tempo afterwards sends it home.
+  if (out.bed) out.tempo = out.bed.bpm;
+  else if (out.tempo !== undefined && state.bed && out.bed === undefined && out.tempo !== state.bed.bpm) out.bed = null;
   const next: JamShared = { ...state, ...out };
   if (next.playing && !state.playing) {
     next.startAt = out.startAt = now + START_LEAD_MS;

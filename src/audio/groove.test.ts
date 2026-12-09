@@ -10,6 +10,7 @@ import {
   type BassHit,
   type GrooveStyle,
 } from "./groove";
+import { buildComp } from "./comping";
 
 const STYLES: GrooveStyle[] = ["pocket", "backbeat", "swing"];
 const NAMES: Record<string, number> = { C: 0, Db: 1, D: 2, Eb: 3, E: 4, F: 5, Gb: 6, G: 7, Ab: 8, A: 9, Bb: 10, B: 11 };
@@ -241,6 +242,49 @@ describe("buildBassLine", () => {
   it("ignores chords past the end of the lick", () => {
     const hits = buildBassLine("pocket", [...iiVI, { chord: "E7", bar: 5, beat: 1 }], 4, 4);
     expect(hits.every((h) => h.step < 64)).toBe(true);
+  });
+});
+
+describe("bass under the comp", () => {
+  // A chromatic approach a half step from a chord the piano is holding grinds (Ab under a Gm9 push's A).
+  const cases: { chords: Chord[]; bars: number }[] = [
+    { bars: 4, chords: [{ chord: "Gm7", bar: 1, beat: 1 }, { chord: "C7", bar: 2, beat: 1 }, { chord: "Fmaj7", bar: 3, beat: 1 }, { chord: "Fmaj7", bar: 4, beat: 1 }] },
+    { bars: 4, chords: [{ chord: "Cm9", bar: 1, beat: 1 }, { chord: "F13", bar: 2, beat: 1 }, { chord: "Cm9", bar: 3, beat: 1 }, { chord: "F13", bar: 4, beat: 1 }] },
+    { bars: 4, chords: [{ chord: "Dm7", bar: 1, beat: 1 }, { chord: "G7", bar: 2, beat: 1 }, { chord: "Cmaj7", bar: 3, beat: 1 }, { chord: "A7", bar: 4, beat: 1 }] },
+    // A change on an off-beat, which a busy line moves the comp's hit onto.
+    { bars: 2, chords: [{ chord: "Cmaj7", bar: 1, beat: 1 }, { chord: "Cmaj7", bar: 2, beat: 3.75 }] },
+    // Every way into the top of the form clashes with the push: the approach is left out.
+    { bars: 2, chords: [{ chord: "Cmaj7", bar: 1, beat: 1 }, { chord: "Cm7", bar: 2, beat: 4 }] },
+    // A comp hit that comes in while the approach note is still sounding.
+    { bars: 2, chords: [{ chord: "Cmaj7", bar: 1, beat: 1 }, { chord: "Cmaj7", bar: 2, beat: 1 }, { chord: "Dbmaj7", bar: 2, beat: 2.75 }] },
+    // The push into the top of the form still ringing on the next pass.
+    { bars: 2, chords: [{ chord: "Cmaj7", bar: 1, beat: 1 }, { chord: "Dbmaj7", bar: 1, beat: 2 }, { chord: "C7", bar: 2, beat: 1 }] },
+  ];
+  const lines = [[], [24, 25, 26, 27], [0, 2, 4, 6, 8, 10, 12, 14]];
+
+  it("never sounds a note a half step from a chord the piano is holding as it moves to the next chord", () => {
+    let approaches = 0;
+    for (const { chords, bars } of cases) for (const style of STYLES) for (const line of lines) {
+      const comp = buildComp(style, chords, bars, 4, line);
+      for (const h of buildBassLine(style, chords, bars, 4, comp).filter((b) => b.role === "approach")) {
+        approaches++;
+        const sounds = (at: number, len: number) => at < h.step + h.lengthSteps && h.step < at + len;
+        for (const c of comp.filter((c) => sounds(c.step, c.lengthSteps) || sounds(c.step - bars * 16, c.lengthSteps))) for (const p of c.pitches) {
+          const gap = (((midi(p) - midi(h.pitch)) % 12) + 12) % 12;
+          expect([1, 11], `${style} ${chords[0].chord} line ${line}: ${h.pitch} under ${c.pitches.join(" ")}`).not.toContain(gap);
+        }
+      }
+    }
+    // The line still leads into its chords: most changes keep an approach.
+    expect(approaches).toBeGreaterThan(cases.length * STYLES.length * lines.length);
+  });
+
+  it("does not lead into the Gm7 on the Ab that grinds against its push", () => {
+    const { chords } = cases[0];
+    const comp = buildComp("swing", chords, 4, 4);
+    const into = buildBassLine("swing", chords, 4, 4, comp).find((h) => h.step === 62);
+    expect(into?.pitch).not.toBe("Ab1");
+    expect(buildBassLine("swing", chords, 4, 4).find((h) => h.step === 62)?.pitch).toBe("Ab1");
   });
 });
 

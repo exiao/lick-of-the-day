@@ -159,27 +159,6 @@ export function isChordTone(chord: string, midi: number): boolean {
   return chordPitchClasses(chord).includes(((midi % 12) + 12) % 12);
 }
 
-/**
- * A rootless left-hand comp: a guide-tone shell
- * (3rd + 7th, or 3rd + 6th) voiced between E3 and D4 so it sits under the lick.
- */
-export function compVoicing(chord: string): string[] | null {
-  const root = chordRootPc(chord);
-  if (root === null) return null;
-  const tones = chordToneIntervals(chord);
-  const third = tones[1];
-  const top = tones.length > 3 ? tones[3] : tones[2];
-  const place = (pc: number) => {
-    // Lowest octave placing the pitch class at or above E3 (MIDI 52).
-    let midi = 48 + pc;
-    if (midi < 52) midi += 12;
-    return midi;
-  };
-  const name = (midi: number) => `${SEMITONE_TO_NOTE[midi % 12]}${Math.floor(midi / 12) - 1}`;
-  const shell = [place((root + third) % 12), place((root + top) % 12)].sort((a, b) => a - b);
-  return shell.map(name);
-}
-
 /** The chord active at a beat offset (chords sorted by bar/beat). */
 export function chordAtBeat<T extends { bar: number; beat: number }>(
   chords: T[],

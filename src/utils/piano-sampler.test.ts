@@ -9,15 +9,16 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 // piano-sampler pulls Tone lazily through tone-loader's getTone() (the audio
 // engine is a first-gesture chunk), so we mock tone-loader rather than "tone".
 
-type SamplerOpts = {
+type BufferOpts = {
   urls: Record<string, string>;
   baseUrl: string;
-  release: number;
   onload: () => void;
   onerror: (err: Error) => void;
 };
 
-let lastSamplerOpts: SamplerOpts | null = null;
+// The samples are loaded once (ToneAudioBuffers) and added to both pianos.
+let lastSamplerOpts: BufferOpts | null = null;
+const addSpy = vi.fn();
 let contextState = "suspended"; // flip to "running" to simulate an unlocked ctx
 const connectSpy = vi.fn();
 
@@ -38,16 +39,37 @@ vi.mock("./tone-loader", () => {
       this.opts = opts;
     }
   }
+  // The rest of the master bus and the comp channel: plain nodes here.
+  class Node {
+    connect = vi.fn(() => this);
+    chain = vi.fn(() => this);
+    toDestination() {
+      return this;
+    }
+  }
   class Sampler {
-    constructor(opts: SamplerOpts) {
+    add = addSpy;
+    connect = connectSpy;
+  }
+  class ToneAudioBuffers {
+    constructor(opts: BufferOpts) {
       lastSamplerOpts = opts;
     }
-    connect = connectSpy;
+    get(note: string) {
+      return `buffer:${note}`;
+    }
   }
   const fakeTone = {
     Limiter,
+    Compressor: Node,
+    Chebyshev: Node,
+    Filter: Node,
+    Gain: Node,
+    Panner: Node,
+    dbToGain: (db: number) => 10 ** (db / 20),
     Reverb,
     Sampler,
+    ToneAudioBuffers,
     getContext: () => ({ get state() { return contextState; } }),
   };
   return {
@@ -68,6 +90,7 @@ describe("piano-sampler", () => {
     lastSamplerOpts = null;
     contextState = "suspended";
     connectSpy.mockClear();
+    addSpy.mockClear();
   });
 
   afterEach(() => {
@@ -80,8 +103,13 @@ describe("piano-sampler", () => {
     expect(lastSamplerOpts).not.toBeNull();
     expect(mod.isSamplerReady()).toBe(false);
 
+    expect(addSpy).not.toHaveBeenCalled();
+
     lastSamplerOpts!.onload();
     expect(mod.isSamplerReady()).toBe(true);
+    // Every sample goes to both pianos (the lead and the comping hand), decoded once.
+    expect(addSpy).toHaveBeenCalledTimes(2 * Object.keys(lastSamplerOpts!.urls).length);
+    expect(addSpy).toHaveBeenCalledWith("C4", "buffer:C4");
   });
 
   it("onerror leaves the sampler not-ready (permanent synth fallback) and warns", async () => {
@@ -102,10 +130,10 @@ describe("piano-sampler", () => {
     mod.getPianoSampler();
     expect(connectSpy).not.toHaveBeenCalled();
 
-    // Once running, the next call wires it to the master chain exactly once.
+    // Once running, the next call wires both pianos to the master chain exactly once.
     contextState = "running";
     mod.getPianoSampler();
-    mod.getPianoSampler();
-    expect(connectSpy).toHaveBeenCalledOnce();
+    mod.getCompSampler();
+    expect(connectSpy).toHaveBeenCalledTimes(2);
   });
 });
