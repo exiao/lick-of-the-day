@@ -25,6 +25,8 @@ export interface DrumKit {
 
 export interface GrooveBass {
   trigger(pitch: string, durationSec: number, time: number, velocity: number): void;
+  /** Trim the output by `db` (0 = as set) from `time`; a voice without one ignores it. */
+  setTrim?(db: number, time: number): void;
   dispose(): void;
 }
 

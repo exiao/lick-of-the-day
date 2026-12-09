@@ -10,6 +10,7 @@
 
 import type { Chord, Genre } from "../types/lick";
 import { chordRootPc, chordToneIntervals } from "../utils/chords";
+import { pitchToMidiOrNull } from "../utils/music";
 
 export type GrooveStyle = "pocket" | "backbeat" | "swing";
 
@@ -302,18 +303,44 @@ function rolePitch(role: Exclude<BassRole, "approach">, root: number, chord: str
   return candidates.find((m) => inRange(m) && m !== prev) ?? root;
 }
 
-function approachPitch(style: GrooveStyle, target: number, segIndex: number, prevPitch: number): number {
+/** A chord the piano holds over some steps, as the bass needs to know it. */
+export interface HeldChord { step: number; lengthSteps: number; pitches: string[] }
+
+function approachPitch(style: GrooveStyle, target: number, segIndex: number, prevPitch: number, avoid: Set<number>): number | null {
   // Pocket and swing lean chromatic; backbeat alternates a whole step below
   // with a half step above. Direction follows where the line currently sits.
   const fromBelow = style === "backbeat" ? segIndex % 2 === 0 : prevPitch <= target;
   const dist = style === "backbeat" && fromBelow ? 2 : 1;
   const first = fromBelow ? target - dist : target + dist;
-  if (inRange(first)) return first;
   const other = fromBelow ? target + dist : target - dist;
-  return inRange(other) ? other : target;
+  // A note a half step from one the piano is holding grinds: approach from the
+  // other side, or land on the next root early, with the piano's push; failing
+  // all three, the line leaves the approach out (null).
+  const ok = (m: number) => inRange(m) && !avoid.has(((m % 12) + 12) % 12);
+  if (avoid.size === 0) return inRange(first) ? first : inRange(other) ? other : target;
+  return [first, other, target].find(ok) ?? null;
 }
 
-export function buildBassLine(style: GrooveStyle, chords: Chord[], bars: number, beatsPerBar: number): BassHit[] {
+/**
+ * Pitch classes a half step from any note the piano sounds while a bass note
+ * holds `step` to `step + length`, counting a chord held over the loop point
+ * (the push into the top of the form) on the next pass too.
+ */
+function clashesAt(step: number, length: number, comp: HeldChord[], totalSteps: number): Set<number> {
+  const out = new Set<number>();
+  for (const c of comp) {
+    const overlaps = (at: number) => at < step + length && step < at + c.lengthSteps;
+    if (!overlaps(c.step) && !overlaps(c.step - totalSteps)) continue;
+    for (const p of c.pitches) {
+      const m = pitchToMidiOrNull(p);
+      if (m !== null) { out.add((m + 1) % 12); out.add((m + 11) % 12); }
+    }
+  }
+  return out;
+}
+
+/** `comp`: the piano's chords, so the line never rubs a half step against one it is holding. */
+export function buildBassLine(style: GrooveStyle, chords: Chord[], bars: number, beatsPerBar: number, comp: HeldChord[] = []): BassHit[] {
   const stepsPerBar = beatsPerBar * 4;
   const totalSteps = bars * stepsPerBar;
   if (totalSteps <= 0) return [];
@@ -368,9 +395,11 @@ export function buildBassLine(style: GrooveStyle, chords: Chord[], bars: number,
       lastPitch = pitch;
     }
     if (approachStep !== null && nextRoot !== null) {
-      const p = approachPitch(style, nextRoot, i, lastPitch);
-      seg.push({ step: approachStep, pitch: midiToPitch(p), velocity: 0.62, role: "approach" });
-      lens.push(cfg.approachLen);
+      const p = approachPitch(style, nextRoot, i, lastPitch, clashesAt(approachStep, Math.min(cfg.approachLen, end - approachStep), comp, totalSteps));
+      if (p !== null) {
+        seg.push({ step: approachStep, pitch: midiToPitch(p), velocity: 0.62, role: "approach" });
+        lens.push(cfg.approachLen);
+      }
     }
 
     seg.forEach((h, j) => {

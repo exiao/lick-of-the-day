@@ -50,7 +50,9 @@ export function createSampledBass(T: ToneNS, destination: Tone.InputNode, kind: 
   const mud = new T.Filter({ type: "peaking", frequency: kind === "upright" ? 190 : 165, Q: 1.4, gain: -2.5 });
   const pluck = new T.Filter({ type: "peaking", frequency: 800, Q: 1, gain: kind === "upright" ? 1.5 : 0 });
   const comp = new T.Compressor({ threshold: -20, ratio: 3, attack: 0.025, release: 0.1, knee: 6 });
-  const out = new T.Gain(T.dbToGain(kind === "upright" ? -3 : -6));
+  const levelDb = kind === "upright" ? -3 : -6;
+  const out = new T.Gain(T.dbToGain(levelDb));
+  let trimDb = 0;
   sampler.chain(mud, pluck, tone, comp, out);
   out.connect(destination);
   let last = -Infinity;
@@ -58,11 +60,19 @@ export function createSampledBass(T: ToneNS, destination: Tone.InputNode, kind: 
   return {
     trigger(pitch, durationSec, time, velocity) {
       if (disposed) return;
-      if (!ready) { fallback.trigger(pitch, durationSec, time, velocity); return; }
+      // The stand-in synth has its own output: the trim goes on its velocity.
+      if (!ready) { fallback.trigger(pitch, durationSec, time, velocity * T.dbToGain(trimDb)); return; }
       const t = time <= last ? last + 0.0005 : time;
       last = t;
       // A soft note on a real string is darker as well as quieter: velocity as a curve, not a straight line.
       sampler.triggerAttackRelease(pitch, Math.max(0.05, durationSec), t, Math.min(1, Math.max(0.05, velocity)) ** 1.3);
+    },
+    setTrim(db, time) {
+      if (disposed) return;
+      trimDb = db;
+      // Whatever an earlier run queued past this point no longer applies.
+      out.gain.cancelScheduledValues(time);
+      out.gain.setValueAtTime(T.dbToGain(levelDb + db), time);
     },
     dispose() {
       if (disposed) return;

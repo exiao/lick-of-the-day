@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chordFit, measureSwing, swingAmount, type ChartChord } from "./listen";
+import { chordFit, measureSwing, swingAmount, type ChartChord, quietBars } from "./listen";
 
 const SR = 22050;
 
@@ -108,5 +108,38 @@ describe("chordFit", () => {
 
   it("has no opinion on a bed shorter than the form", () => {
     expect(chordFit(band(84, [{ root: C, third: 3 }], 0.4, 2), SR, 84, 0.4, vamp, 16)).toBeNull();
+  });
+});
+
+describe("quietBars", () => {
+  const rate = 8000;
+  // Noise at a level per beat (1 s bars, so a quarter second a beat): a stand-in for a drummer's hats and snare.
+  function take(levels: number[]): Float32Array {
+    const x = new Float32Array(levels.length * rate / 4);
+    let seed = 1;
+    for (let i = 0; i < x.length; i++) {
+      seed = (seed * 16807) % 2147483647;
+      x[i] = levels[Math.floor(i / (rate / 4))] * (seed / 2147483647 - 0.5);
+    }
+    return x;
+  }
+  const even = (n: number) => Array<number>(n).fill(0.3);
+  const stopped = (beats: number[]) => even(32).map((v, k) => (beats.includes(k) ? 0.01 : v));
+
+  it("finds a sparse intro the drummer only comes in after", () => {
+    expect(quietBars(take([...Array<number>(8).fill(0.05), ...even(24)]), rate, 0, 1, 8)).toEqual([0, 1]);
+  });
+
+  it("finds a two-beat stop inside a bar", () => {
+    expect(quietBars(take(stopped([26, 27])), rate, 0, 1, 8)).toEqual([6]);
+  });
+
+  it("finds a two-beat stop across a bar line, against both bars", () => {
+    expect(quietBars(take(stopped([11, 12])), rate, 0, 1, 8)).toEqual([2, 3]);
+  });
+
+  it("finds nothing in an even take, and counts bars from the downbeat", () => {
+    expect(quietBars(take(even(32)), rate, 0, 1, 8)).toEqual([]);
+    expect(quietBars(take([0.01, 0.01, ...even(30)]), rate, 0.5, 1, 7)).toEqual([]);
   });
 });

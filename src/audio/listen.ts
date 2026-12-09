@@ -166,3 +166,34 @@ export function chordFit(
   }
   return best.score < 0 ? null : best;
 }
+
+/** Two beats this far (dB) under the groove's level are an intro, a break or the ending. */
+const SPARSE_DB = 6;
+
+/**
+ * The bars (of `bars`, each `barSeconds` long from `from`) where the drummer
+ * thins out or stops for two beats or more, judged two beats at a time a beat
+ * apart, so a break across a bar line counts against both bars. Judged on the
+ * top end (hats, ride, snare), which a sparse intro leaves out even when its
+ * kick is there, against the groove's level: the busier quarter of the take.
+ */
+export function quietBars(samples: Float32Array, sampleRate: number, from: number, barSeconds: number, bars: number): number[] {
+  const power = (t0: number, t1: number) => {
+    const a = Math.max(1, Math.round(t0 * sampleRate));
+    const b = Math.min(samples.length, Math.round(t1 * sampleRate));
+    let sum = 0;
+    // A first difference stands in for a high-pass: it weighs the top end.
+    for (let i = a; i < b; i++) sum += (samples[i] - samples[i - 1]) ** 2;
+    return b > a ? sum / (b - a) : 0;
+  };
+  const beat = barSeconds / 4;
+  const beats = Array.from({ length: bars * 4 }, (_, k) => power(from + k * beat, from + (k + 1) * beat));
+  const pairs = beats.slice(0, -1).map((p, k) => 10 * Math.log10((p + beats[k + 1]) / 2 + 1e-12));
+  if (pairs.length === 0) return [];
+  const groove = [...pairs].sort((a, b) => a - b)[Math.floor(pairs.length * 0.75)];
+  const quiet = new Set<number>();
+  pairs.forEach((db, k) => {
+    if (db < groove - SPARSE_DB) { quiet.add(Math.floor(k / 4)); quiet.add(Math.floor((k + 1) / 4)); }
+  });
+  return [...quiet].sort((a, b) => a - b);
+}

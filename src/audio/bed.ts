@@ -4,7 +4,7 @@ import { bedKind, bedUrl, MAX_RATE_SHIFT, type Bed, type BedChord, type BedReque
 import { getTone, loadTone } from "../utils/tone-loader";
 import { chordRootPc, chordToneIntervals } from "../utils/chords";
 import { findDownbeat, findTempo } from "./downbeat";
-import { chordFit, measureSwing, swingAmount, type ChartChord } from "./listen";
+import { chordFit, measureSwing, quietBars, swingAmount, type ChartChord } from "./listen";
 
 /**
  * How the band is called. "drums": AI drums, and the app plays the bass and
@@ -84,7 +84,9 @@ async function take(request: BedRequest, grid: "8n" | "16n"): Promise<BandTake> 
   console.info(`[band] take ${JSON.stringify({ kind: request.kind, asked: data.bpm, heard, offset, bars, fit, swingRatio })}`);
   // The app's parts swing as hard as the drummer was heard to: its off-beats are where theirs go.
   const swing = swingRatio === null ? null : Math.round(swingAmount(swingRatio) * 100) / 100;
-  return { id: data.id, kind: bedKind(data.id), bpm: data.bpm, bars, offset: Math.round(offset * 1000) / 1000, rate, swing, buffer, fit };
+  const rounded = Math.round(offset * 1000) / 1000;
+  const quiet = quietBars(samples, buffer.sampleRate, rounded, 240 / heard, bars);
+  return { id: data.id, kind: bedKind(data.id), bpm: data.bpm, bars, offset: rounded, rate, swing, quiet, buffer, fit };
 }
 
 /**

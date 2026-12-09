@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { bedChart, bedPrompt, bedSeconds, chordWords, cleanBed, cleanBedRequest, type BedRequest } from "./bed";
 import { applyPatch, cleanPatch, emptyShared, type JamShared } from "./jam";
 
-const bed = { id: "b1b2c3d4e5f6a7b8c9d0", kind: "band" as const, bpm: 90, bars: 16, offset: 0.42, rate: 1, swing: null };
+const bed = { id: "b1b2c3d4e5f6a7b8c9d0", kind: "band" as const, bpm: 90, bars: 16, offset: 0.42, rate: 1, swing: null, quiet: [] as number[] };
 const drums = { ...bed, id: "k1b2c3d4e5f6a7b8c9d0", kind: "drums" as const };
 const ask = (over: Partial<BedRequest> = {}): BedRequest => ({ genre: "blues", key: "Bb", tempo: 90, bars: 4, kind: "band", chords: [], ...over });
 
@@ -90,6 +90,8 @@ describe("a bed shared in a jam room", () => {
     expect(cleanBed({ ...drums, rate: 2 })).toBeUndefined();
     expect(cleanBed({ ...drums, swing: 0.46 })).toMatchObject({ swing: 0.46 });
     for (const swing of [-0.1, 1.5, "hard", Number.NaN]) expect(cleanBed({ ...drums, swing })).toBeUndefined();
+    expect(cleanBed({ ...drums, quiet: [3, 0, 3] })).toMatchObject({ quiet: [0, 3] });
+    for (const quiet of [[16], [-1], [1.5], "0", [Number.NaN]]) expect(cleanBed({ ...drums, quiet }), JSON.stringify(quiet)).toBeUndefined();
     expect(cleanBed(null)).toBeNull();
     for (const bad of [
       { ...bed, id: "../../daily" }, { ...bed, id: "https://evil.example/x.mp3" }, { ...bed, bpm: 90.5 },

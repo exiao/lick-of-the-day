@@ -27,6 +27,14 @@ export interface Bed {
    * bed plays, everything swings by this instead of the swing knob.
    */
   swing: number | null;
+  /**
+   * Bars (from `offset`, at the take's own tempo) where the drummer thins out or
+   * stops: a sparse intro, a break, the ending. The loop skips the stretches
+   * that hold one. Measured once by the player who called the band and shared,
+   * so every player in a room loops the same stretches. Missing from beds
+   * shared before it was measured.
+   */
+  quiet?: number[];
 }
 
 /** A full band may be re-pitched by this much (7 cents) to fix its tempo; drums by 4%. */
@@ -46,7 +54,7 @@ export const bedKind = (id: string): BedKind => (id.startsWith("k") ? "drums" : 
 export function cleanBed(value: unknown): Bed | null | undefined {
   if (value === null) return null;
   if (!value || typeof value !== "object") return undefined;
-  const { id, bpm, bars, offset, rate = 1, swing = null } = value as Record<string, unknown>;
+  const { id, bpm, bars, offset, rate = 1, swing = null, quiet = [] } = value as Record<string, unknown>;
   if (typeof id !== "string" || !BED_ID.test(id)) return undefined;
   const kind = bedKind(id);
   if (!Number.isInteger(bpm) || (bpm as number) < 40 || (bpm as number) > 240) return undefined;
@@ -54,7 +62,8 @@ export function cleanBed(value: unknown): Bed | null | undefined {
   if (typeof offset !== "number" || !(offset >= 0 && offset <= 20)) return undefined;
   if (typeof rate !== "number" || !(Math.abs(rate - 1) <= MAX_RATE_SHIFT[kind])) return undefined;
   if (swing !== null && (typeof swing !== "number" || !(swing >= 0 && swing <= 1))) return undefined;
-  return { id, kind, bpm: bpm as number, bars: bars as number, offset, rate, swing };
+  if (!Array.isArray(quiet) || !quiet.every(b => Number.isInteger(b) && b >= 0 && b < (bars as number))) return undefined;
+  return { id, kind, bpm: bpm as number, bars: bars as number, offset, rate, swing, quiet: [...new Set(quiet as number[])].sort((a, b) => a - b) };
 }
 
 const STYLES: Record<string, string> = {

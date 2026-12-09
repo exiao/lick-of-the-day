@@ -13,7 +13,7 @@ import {
 } from "../utils/piano-sampler";
 import { durationToBeats, noteOnsets } from "../utils/music";
 import { meterBeats } from "../../functions/_shared/abc";
-import type { Note, Lick } from "../types/lick";
+import type { Chord, Note, Lick } from "../types/lick";
 import { performLine, wobble, type PlayedNote } from "../audio/feel";
 import {
   bassKindFor, compKindFor, createElectricPiano, createSampledBass, type BassKind,
@@ -374,6 +374,8 @@ export function usePlayback(
     transport.loop = false;
     bedPlayerRef.current?.stop();
     bedOnRef.current = false;
+    // No trim queued by this run carries into the next.
+    for (const voice of sampledBassRef.current.values()) voice.setTrim?.(0, getTone().now());
     for (const ref of [partRef, chordPartRef, drumPartRef, bassPartRef]) {
       ref.current?.dispose();
       ref.current = null;
@@ -431,6 +433,15 @@ export function usePlayback(
     partRef.current = part;
   }, [form, triggerMelody, passAt]);
 
+  /** The comp's chords for this lick, groove and line: the hand lays out under a running line. */
+  const compHits = useCallback((chords: Chord[]) => {
+    const { beatsPerBar, loopBeats } = form();
+    const lineSteps = noteOnsets(notesRef.current)
+      .filter((_, i) => notesRef.current[i].pitch !== "rest")
+      .map(beats => Math.round(beats * 4));
+    return buildComp(grooveStyleRef.current, chords, loopBeats / beatsPerBar, beatsPerBar, lineSteps);
+  }, [form]);
+
   // --- Comp: rootless voicings that lead into each other, in the groove's rhythm ---
   const scheduleComp = useCallback(() => {
     chordPartRef.current?.dispose();
@@ -439,7 +450,7 @@ export function usePlayback(
     if (!chords || chords.length === 0) return;
     const Tone = getTone();
     const transport = Tone.getTransport();
-    const { beatsPerBar, loopBeats } = form();
+    const { beatsPerBar } = form();
     const genre = lickRef.current?.genre ?? "jazz";
     let ep: ReturnType<typeof createElectricPiano> | null = null;
     if (compKindFor(genre) === "electric-piano") {
@@ -447,11 +458,6 @@ export function usePlayback(
       ep = electricPianoRef.current;
       ep.startFx();
     }
-    // Where the lick's notes start, so the hand lays out under a running line.
-    const lineSteps = noteOnsets(notesRef.current)
-      .filter((_, i) => notesRef.current[i].pitch !== "rest")
-      .map(beats => Math.round(beats * 4));
-
     const chordPart = new Tone.Part(
       (time, hit: CompHit) => {
         // The top-of-form chord is not struck again if this window just played the
@@ -476,12 +482,11 @@ export function usePlayback(
           voice.triggerAttackRelease(pitch, length - i * roll, time + COMP_LAG_BEATS * beat + i * roll, velocity * (i === hit.pitches.length - 1 ? 1 : 0.9));
         });
       },
-      buildComp(grooveStyleRef.current, chords, loopBeats / beatsPerBar, beatsPerBar, lineSteps)
-        .map(h => ({ ...h, time: stepToTransportTime(h.step, beatsPerBar) })),
+      compHits(chords).map(h => ({ ...h, time: stepToTransportTime(h.step, beatsPerBar) })),
     );
     chordPart.start(0);
     chordPartRef.current = chordPart;
-  }, [form, getCompSynth, bandCovers, passAt]);
+  }, [form, getCompSynth, bandCovers, passAt, compHits]);
 
   // --- Groove: synthesized drums + a bass line that follows the changes ---
   const scheduleGroove = useCallback(() => {
@@ -508,6 +513,7 @@ export function usePlayback(
       sampledBassRef.current.set(bassKind, bassVoice);
     }
     const bass = bassVoice;
+    const chords = lickRef.current?.chords ?? [];
 
     const drumPart = new Tone.Part(
       (time, hit: DrumHit) => {
@@ -523,14 +529,18 @@ export function usePlayback(
         if (!bassRef.current || bandCovers()) return;
         // A hair short of the slot so repeated roots re-articulate.
         const secs = Math.max(0.05, (60 / transport.bpm.value) * (hit.lengthSteps / 4) * 0.92);
+        // The electric bass is set against an AI drummer's kick; the app's lighter kit
+        // would be buried under it, so it sits 3 dB lower over that kit.
+        bass.setTrim?.(bassKind === "electric" && drumsRef.current && !bedOnRef.current ? -3 : 0, time);
         bass.trigger(hit.pitch, secs, time, hit.velocity * (1 + 0.08 * wobble(hit.step, 23 + passAt(time) * 7)));
       },
-      buildBassLine(style, lickRef.current?.chords ?? [], bars, beatsPerBar)
+      // Built against the chords the piano plays, so no approach note rubs against one it is holding.
+      buildBassLine(style, chords, bars, beatsPerBar, compHits(chords))
         .map(h => ({ ...h, time: stepToTransportTime(h.step, beatsPerBar) })),
     );
     bassPart.start(0);
     bassPartRef.current = bassPart;
-  }, [form, bandCovers, passAt]);
+  }, [form, bandCovers, passAt, compHits]);
 
   // --- AI band: one pass of the form from the bed, picking up `pos` seconds in ---
   // Each pass of the loop plays the next stretch of the recording, so a long
@@ -556,11 +566,28 @@ export function usePlayback(
       player.fadeOut = 0.04;
       bedPlayerRef.current = player;
     }
-    const stretch = ((pass % stretches) + stretches) % stretches;
+    // Which stretches the loop takes turns through, from the bed's shared description
+    // alone, so every player in a room picks the same one for the same pass: those
+    // inside the take's bars, skipping any that hold a quiet bar (a sparse intro, a
+    // break, the ending) unless that leaves none.
+    const barSeconds = (240 * bed.rate) / bed.bpm;
+    const fit = Array.from({ length: stretches }, (_, k) => k).filter(k => (k + 1) * formSeconds <= bed.bars * barSeconds + 1e-6);
+    const quiet = bed.quiet ?? [];
+    const full = fit.filter(k => !quiet.some(b => b * barSeconds < (k + 1) * formSeconds - 1e-6 && (b + 1) * barSeconds > k * formSeconds + 1e-6));
+    const loop = full.length > 0 ? full : fit;
+    if (loop.length === 0) {
+      // The form has outgrown the take (a room edit): the built-in band plays this pass.
+      bedOnRef.current = false;
+      return;
+    }
+    const stretch = loop[((pass % loop.length) + loop.length) % loop.length];
     const from = bed.offset + stretch * formSeconds + into;
-    // A bed that claims more bars than its audio holds (it is described by another
-    // player) has nothing to play here: leave the built-in band on.
-    if (from >= bed.buffer.duration - 0.05) return;
+    // A bed that claims more bars than this player's copy of its audio holds (it is
+    // described by another player) cannot play this pass: the built-in band plays it.
+    if (bed.offset + (stretch + 1) * formSeconds > bed.buffer.duration + 0.01 || from >= bed.buffer.duration - 0.05) {
+      bedOnRef.current = false;
+      return;
+    }
     try {
       player.start(time, from, Math.max(0.05, formSeconds - into));
       bedOnRef.current = true;
@@ -720,13 +747,15 @@ export function usePlayback(
     if (partRef.current) teardown();
   }, [lickId, teardown]);
 
-  // Live edits: rebuild the melody (and the comp that snaps to it) in place so
-  // the next pass of the loop plays exactly what the sequencer and staff show.
+  // Live edits: rebuild the melody (and the comp that snaps to it, and the bass
+  // that keeps clear of the comp) in place so the next pass of the loop plays
+  // exactly what the sequencer and staff show.
   useEffect(() => {
     if (!toneLoaded() || !partRef.current) return;
     scheduleMelody();
     scheduleComp();
-  }, [notes, scheduleMelody, scheduleComp]);
+    if (drumPartRef.current) scheduleGroove();
+  }, [notes, scheduleMelody, scheduleComp, scheduleGroove]);
 
   const pause = useCallback(() => {
     if (!toneLoaded()) return;

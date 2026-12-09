@@ -220,7 +220,7 @@ function App() {
     setBand({ calling: true, error: null, failed: null });
     try {
       const { buffer, ...take } = await callBand(bandRequest, BAND_MODE, GROOVE_SWING_SUBDIVISION[playback.grooveStyle], bandRequest.chords.length === lick.chords.length);
-      const info: Bed = { id: take.id, kind: take.kind, bpm: take.bpm, bars: take.bars, offset: take.offset, rate: take.rate, swing: take.swing };
+      const info: Bed = { id: take.id, kind: take.kind, bpm: take.bpm, bars: take.bars, offset: take.offset, rate: take.rate, swing: take.swing, quiet: take.quiet };
       if (moved()) {
         setBand({ calling: false, error: null, failed: null });
         return;
