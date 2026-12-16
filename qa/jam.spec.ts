@@ -277,6 +277,18 @@ test('multiplayer-jam-room', async ({ browser, request }, info) => {
   await others(nina.page, ['Miles', 'Ella']);
   await ella.page.waitForTimeout(2500);
   evidence.afterReconnectPlayheadGapMs = await playheadGap(nina.page, ella.page);
+  for (const p of [nina, miles, ella]) {
+    const r = await p.page.evaluate(async () => {
+      const T = (window as any).Tone ?? null;
+      const ctx = (window as any).__tap?.context as AudioContext | undefined;
+      const out: any = { state: ctx?.state, baseLatency: ctx?.baseLatency, outputLatency: (ctx as any)?.outputLatency };
+      if (ctx) { const a = ctx.currentTime, w = performance.now(); await new Promise(r => setTimeout(r, 3000)); out.audioPerWall = (ctx.currentTime - a) / ((performance.now() - w) / 1000); }
+      const jam = (window as any).__jam; const d: any[] = [];
+      for (let i = 0; i < 6; i++) { d.push(jam.drift()); await new Promise(r => setTimeout(r, 1000)); }
+      out.drifts = d; out.hasTone = !!T; return out;
+    });
+    console.log('PROBE', p.name, JSON.stringify(r));
+  }
   evidence.driftSecondsVsRoomClock = {
     nina: await jam<number | null>(nina.page, 'jam.drift()'),
     miles: await jam<number | null>(miles.page, 'jam.drift()'),
