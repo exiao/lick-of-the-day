@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { test, expect, type Browser, type BrowserContext, type Page, type WebSocketRoute } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { readyLick } from './browser';
