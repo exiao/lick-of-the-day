@@ -94,8 +94,9 @@ interface UsePlaybackReturn {
   play: () => void;
   /** Start looping in time with a jam room's shared clock (audio must already be unlocked). */
   playSynced: (sync: PlaySync) => void;
-  /** Seek back onto the room's clock if this transport has drifted. Returns the drift in seconds. */
-  resync: (beats: number) => number | null;
+  /** Current signed error in seconds, without seeking. Null when audio isn't playing. */
+  measureDrift: (beats: number) => number | null;
+  resync: (beats: number) => void;
   pause: () => void;
   stop: () => void;
   /** Press/release a key: sustains while held, like a real keyboard. `owner` keeps a jam peer's keys apart from yours. */
@@ -719,12 +720,13 @@ export function usePlayback(
   const play = useCallback(() => { void start(); }, [start]);
   const playSynced = useCallback((sync: PlaySync) => { void start(sync); }, [start]);
 
-  const resync = useCallback((beats: number): number | null => {
+  const syncPosition = useCallback((beats: number) => {
     if (!toneLoaded() || !partRef.current || beats < 0) return null;
     const Tone = getTone();
     const transport = Tone.getTransport();
     if (transport.state !== "started") return null;
     const ctx = Tone.getContext();
+    if (ctx.state !== "running") return null;
     // Compare in ticks (musical position): elapsed seconds stop matching beats
     // as soon as the tempo has changed mid-loop.
     const loopTicks = form().loopBeats * transport.PPQ;
@@ -733,7 +735,15 @@ export function usePlayback(
     let ahead = (transport.getTicksAtTime(ctx.currentTime) % loopTicks) - expected;
     if (ahead > loopTicks / 2) ahead -= loopTicks;
     if (ahead < -loopTicks / 2) ahead += loopTicks;
-    const drift = ahead * secondsPerTick;
+    return { drift: ahead * secondsPerTick, transport, ctx, expected, secondsPerTick, loopTicks };
+  }, [form]);
+
+  const measureDrift = useCallback((beats: number) => syncPosition(beats)?.drift ?? null, [syncPosition]);
+
+  const resync = useCallback((beats: number) => {
+    const position = syncPosition(beats);
+    if (!position) return;
+    const { drift, transport, ctx, expected, secondsPerTick, loopTicks } = position;
     // transport.ticks is the position at Tone's (look-ahead) now.
     if (Math.abs(drift) > SYNC_TOLERANCE_SECONDS) {
       transport.ticks = Math.round(expected + ctx.lookAhead / secondsPerTick) % loopTicks;
@@ -741,8 +751,7 @@ export function usePlayback(
       // ...from the moment the seek takes effect; notes already queued before it keep the old pass.
       setPass(Math.floor((beats + ctx.lookAhead * transport.bpm.value / 60) / form().loopBeats), ctx.currentTime + ctx.lookAhead);
     }
-    return drift;
-  }, [form, setPass]);
+  }, [form, setPass, syncPosition]);
 
   // A different lick (e.g. today's lick arriving while the fallback plays)
   // never plays inside the previous lick's form, tempo or groove.
@@ -856,7 +865,7 @@ export function usePlayback(
   }, [stop]);
 
   return {
-    isPlaying, audioNotice, currentNoteIndex, currentBeat, play, playSynced, resync, pause, stop, noteOn, noteOff,
+    isPlaying, audioNotice, currentNoteIndex, currentBeat, play, playSynced, measureDrift, resync, pause, stop, noteOn, noteOff,
     tempo, setTempo, swing, bandSwing, setSwing, chordsEnabled, setChordsEnabled: setChordsEnabledLive,
     loopEnabled, setLoopEnabled, clickEnabled, setClickEnabled,
     grooveStyle, setGrooveStyle, drumsEnabled, setDrumsEnabled, bassEnabled, setBassEnabled,

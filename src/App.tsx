@@ -192,7 +192,7 @@ function App() {
   // defeats the memo on Header/Piano.
   const {
     stop: stopPlayback, noteOn, noteOff, setTempo, setSwing, setGrooveStyle, setDrumsEnabled, setBassEnabled,
-    setChordsEnabled, play, playSynced, resync, pause, isPlaying,
+    setChordsEnabled, play, playSynced, measureDrift, resync, pause, isPlaying,
   } = playback;
   const { checkNote } = practice;
 
@@ -320,12 +320,12 @@ function App() {
     else stopPlayback();
   }, [inRoom, roomPlaying, stopPlayback]);
   // Hold the loop to the room's clock: after a tempo change, and against slow drift.
-  const drift = useRef<number | null>(null);
   useEffect(() => {
     if (!roomPlaying) return;
-    const check = () => { drift.current = resync(beatsSince(roomStartAt, roomTempo, serverNow())); };
+    const check = () => resync(beatsSince(roomStartAt, roomTempo, serverNow()));
     check();
-    const timer = window.setInterval(check, 2000);
+    // Recover promptly after an audio stall. Leave time for Tone's queued seek to land.
+    const timer = window.setInterval(check, 250);
     return () => window.clearInterval(timer);
   }, [roomPlaying, roomStartAt, roomTempo, resync, serverNow]);
 
@@ -363,10 +363,13 @@ function App() {
   const noteDelays = jam.noteDelays;
   useEffect(() => {
     if (!inRoom) return;
-    const debug = { serverNow, drift: () => drift.current, noteDelays };
+    const drift = () => roomPlaying && isPlaying
+      ? measureDrift(beatsSince(roomStartAt, roomTempo, serverNow()))
+      : null;
+    const debug = { serverNow, drift, noteDelays };
     (window as unknown as { __jam?: typeof debug }).__jam = debug;
     return () => { delete (window as unknown as { __jam?: typeof debug }).__jam; };
-  }, [inRoom, serverNow, noteDelays]);
+  }, [inRoom, serverNow, noteDelays, roomPlaying, isPlaying, measureDrift, roomStartAt, roomTempo]);
 
   const handleNewLick = useCallback(() => {
     stopAll();

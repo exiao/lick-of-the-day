@@ -88,7 +88,6 @@ async function playheadGap(a: Page, b: Page) {
     const match = tb.filter(([s]) => s === step).map(([, t]) => Math.abs(t - at)).sort((x, y) => x - y)[0];
     if (match !== undefined && match < 1000) gaps.push(match);
   }
-  expect(gaps.length, 'both playheads moved through shared steps').toBeGreaterThan(8);
   gaps.sort((x, y) => x - y);
   return { median: gaps[Math.floor(gaps.length / 2)], max: gaps[gaps.length - 1], steps: gaps.length };
 }
@@ -277,17 +276,24 @@ test('multiplayer-jam-room', async ({ browser, request }, info) => {
   await others(nina.page, ['Miles', 'Ella']);
   await ella.page.waitForTimeout(2500);
   evidence.afterReconnectPlayheadGapMs = await playheadGap(nina.page, ella.page);
-  evidence.driftSecondsVsRoomClock = {
-    nina: await jam<number | null>(nina.page, 'jam.drift()'),
-    miles: await jam<number | null>(miles.page, 'jam.drift()'),
-    ella: await jam<number | null>(ella.page, 'jam.drift()'),
-  };
+  // Read each still-playing transport against its own room clock in one
+  // browser task. Dispatch together and record the actual sampling skew.
+  const samples = await Promise.all([nina, miles, ella].map(async p => ({
+    name: p.name.toLowerCase(),
+    ...await jam<{ at: number; seconds: number | null }>(p.page, '({ at: jam.serverNow(), seconds: jam.drift() })'),
+  })));
+  evidence.driftSecondsVsRoomClock = Object.fromEntries(samples.map(s => [s.name, s.seconds]));
+  evidence.sampleRoomTimeMs = Object.fromEntries(samples.map(s => [s.name, s.at]));
+  const times = samples.map(s => s.at);
+  evidence.sampleSkewMs = Math.max(...times) - Math.min(...times);
+  await writeFile(`${OUT}/evidence.json`, JSON.stringify(evidence, null, 2));
 
   // --- Anyone can stop it for everyone; leaving returns to the solo app ---
   await ella.page.getByRole('button', { name: 'Stop', exact: true }).click();
   for (const p of [nina, miles, ella]) {
     await expect(p.page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
     await expect(p.page.locator('.seq-pad[data-now]')).toHaveCount(0);
+    expect(await jam(p.page, 'jam.drift()'), `${p.name}: stopped transport has no drift reading`).toBeNull();
   }
   await miles.page.getByRole('button', { name: 'Leave' }).click();
   await expect(miles.page).not.toHaveURL(/room=/);
@@ -303,7 +309,9 @@ test('multiplayer-jam-room', async ({ browser, request }, info) => {
     expect(Math.abs(seconds!), `${name}: drift from the room clock (s)`).toBeLessThan(0.05);
   }
   for (const gap of ['playheadGapMs', 'playheadGapAfterTempoMs', 'lateJoinerPlayheadGapMs', 'afterReconnectPlayheadGapMs'] as const) {
-    expect((evidence[gap] as { median: number }).median, gap).toBeLessThan(250);
+    const { steps, median } = evidence[gap] as { steps: number; median: number };
+    expect(steps, `${gap}: both playheads moved through shared steps`).toBeGreaterThan(8);
+    expect(median, gap).toBeLessThan(250);
   }
   for (const p of [nina, miles, ella]) expect(p.errors, `${p.name}: no uncaught errors`).toEqual([]);
 
