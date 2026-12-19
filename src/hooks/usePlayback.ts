@@ -696,15 +696,20 @@ export function usePlayback(
       // Land on the room's beat: where the loop will be once the lead has passed.
       const at = Tone.getContext().currentTime + SYNC_LEAD_SECONDS;
       const elapsed = (sync.beats() * 60) / bpm + SYNC_LEAD_SECONDS;
-      const loopSeconds = (loopBeats * 60) / bpm;
-      setPass(Math.max(0, Math.floor(elapsed / loopSeconds)));
-      if (elapsed <= 0) transport.start(at - elapsed, 0);
-      else {
-        transport.start(at, elapsed % loopSeconds);
-        // Joining mid-pass: the band comes in where the room already is. Right on
-        // the bar line, the top-of-pass callback starts it instead.
-        if (elapsed % loopSeconds > 0.05) playBed(at, Math.floor(elapsed / loopSeconds), elapsed % loopSeconds);
-      }
+      // Tone dispatches whole ticks, but keeps fractional start offsets in
+      // getTicksAtTime. A fraction below a step makes the playhead floor to
+      // the previous pad until the loop wraps. Align to the room's next tick.
+      const tickSeconds = 60 / (bpm * transport.PPQ);
+      const ticks = Math.max(0, Math.ceil(elapsed / tickSeconds));
+      const loopTicks = loopBeats * transport.PPQ;
+      const pass = Math.floor(ticks / loopTicks);
+      const offset = ticks % loopTicks;
+      const startAt = at + (ticks * tickSeconds - elapsed);
+      setPass(pass);
+      transport.start(startAt, `${offset}i`);
+      // Only tick zero runs the top-of-pass callback. Even a few ticks
+      // late, start the recording here or the entire first pass is silent.
+      if (offset > 0) playBed(startAt, pass, offset * tickSeconds);
     } else {
       transport.start();
     }
