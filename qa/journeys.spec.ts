@@ -73,3 +73,22 @@ test(CASES.stale, async ({ page, request }) => {
   await readyLick(page, EXPECTED.daily.title);
   await expect(page.locator('header')).toContainText('Tuesday, July 14');
 });
+
+test(CASES.practice, async ({ page }) => {
+  await page.goto('/');
+  await readyLick(page, EXPECTED.daily.title);
+  await page.getByRole('radio', { name: 'Play it back' }).click();
+
+  // Pushed Resolution begins with a rest, F4, G4, Bb4.
+  const piano = page.getByRole('group', { name: 'Piano keyboard' });
+  const target = piano.locator('[data-target="true"]');
+  await expect(target).toHaveAttribute('aria-label', 'F4');
+  await piano.getByLabel('G4', { exact: true }).click();
+  await expect(page.getByText(/1 missed/)).toBeVisible();
+  await expect(target).toHaveAttribute('aria-label', 'F4');
+  await piano.getByLabel('F4', { exact: true }).click();
+  await expect(target).toHaveAttribute('aria-label', 'G4');
+  await page.getByRole('button', { name: 'Restart', exact: true }).click();
+  await expect(target).toHaveAttribute('aria-label', 'F4');
+  await expect(page.getByText(/1 missed/)).toHaveCount(0);
+});
