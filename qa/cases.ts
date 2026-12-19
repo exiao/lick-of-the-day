@@ -1,6 +1,7 @@
 // The case source owns the required inventory; the runner rejects absent cases.
 export const CASES = {
   daily: 'daily-load',
+  practice: 'practice-note-feedback',
   generate: 'generate-new-lick',
   fallback: 'unavailable-daily-playback',
   malformed: 'malformed-daily-recovery',
