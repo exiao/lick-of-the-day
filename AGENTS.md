@@ -1,7 +1,7 @@
 <!-- CODEX-ONLY:START -->
 ## PR review
 
-Prioritize generation, notation and playback correctness, then persistence and security. Check timing, audio cleanup across repeated plays and untrusted input across runtime boundaries.
+Prioritize generation, notation and playback correctness, then persistence and security. Check audio unlock on a user gesture, timing, audio cleanup across repeated plays and untrusted input across runtime boundaries.
 
 Report only regressions introduced on changed lines. Trace each failure to its source, cite the line or SHA and give a one-line fix. Mark missing evidence LOW, “Needs author confirmation”. Skip style, speculative edge cases and resolved or declined findings.
 
