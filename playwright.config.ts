@@ -37,11 +37,15 @@ export default defineConfig({
       env: { QA_INJECT_HTML: negative ? '1' : '0' },
     },
     {
-      command: 'npm run build && npm run preview -- --host 127.0.0.1 --port 4183 --strictPort',
+      command: 'npm run build && node qa/check-client.mjs && npm run preview -- --host 127.0.0.1 --port 4183 --strictPort',
       url: 'http://127.0.0.1:4183',
       reuseExistingServer: false,
       timeout: 120_000,
-      env: { LICK_API_ORIGIN: 'http://127.0.0.1:4319' },
+      env: {
+        LICK_API_ORIGIN: 'http://127.0.0.1:4319',
+        ANTHROPIC_API_KEY: 'qa-private-anthropic-marker',
+        XAI_API_KEY: 'qa-private-xai-marker',
+      },
     },
   ],
 });

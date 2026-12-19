@@ -15,6 +15,7 @@ Fixture mode starts a loopback HTTP service on 4319 and builds and starts real V
 | Case ID from cases.ts | User entry and prerequisites | Observable proof | Credible failure detected |
 | --- | --- | --- | --- |
 | daily-load | Open `/`, healthy daily fixture | JSON 200 and authored daily ID, matching title, rendered staff, playback note and piano highlight, Stop clears highlight, no alert or uncaught errors | Missing proxy silently returns index.html; stale fallback appears successful; audio never starts |
+| practice-note-feedback | Play it back on Pushed Resolution, miss, correct, restart | F4 remains the target after a miss, advances to G4 on F4, restart clears misses | Leading rest counted as a note or wrong pitch advances practice |
 | generate-new-lick | Open `/`, wait for mount prefetch, click Generate new lick | Real POST/SSE, canonical generated ID, changed title and notation, two POSTs including the next prefetch, usable playback, no alert | HTML random response, missing done event, button ignores the distinct mount-prefetch result or generates twice, stuck loading |
 | unavailable-daily-playback | Open `/`, daily fixture returns 503 HTML | Captured 503, visible fallback message, Late Night Vamp staff, advancing playback/piano, Stop works | Alert-only recovery, unusable fallback notes or audio |
 | malformed-daily-recovery | Daily fixture sends incomplete JSON | Fallback alert, usable staff/playback, no uncaught browser errors | Invalid response crashes the application |
@@ -32,7 +33,7 @@ Each mode clears only its own artifact directory before execution. Reports, HTTP
 | Feature and entry | Current coverage / gap |
 | --- | --- |
 | Today button and studio pathway selection | Stale-date case selects a jazz studio lick and returns to Today; other pathways not exercised |
-| Listen/practice mode and keyboard input | ModeToggle/Piano; correctness, misses, hints and completion not exercised |
+| Listen/practice mode and keyboard input | Pointer input, target, miss, advance and restart covered. Computer keyboard, hint toggle and completion remain untested |
 | Step sequencer editing and revert | Sequencer; mutation and notation/playback alignment not exercised |
 | Groove, tempo, swing, loop, comp and click controls | TransportControls/GrooveControls; only Play and Stop exercised |
 | Responsive layout, touch, Safari and accessibility | Desktop Chromium only; no layout or accessibility audit |
