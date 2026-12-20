@@ -749,9 +749,13 @@ export function usePlayback(
       transport.ticks = Math.round(expected + ctx.lookAhead / secondsPerTick) % loopTicks;
       // A seek across the bar line skips the top-of-pass callback: take the room's pass from where it lands.
       // ...from the moment the seek takes effect; notes already queued before it keep the old pass.
-      setPass(Math.floor((beats + ctx.lookAhead * transport.bpm.value / 60) / form().loopBeats), ctx.currentTime + ctx.lookAhead);
+      const at = ctx.currentTime + ctx.lookAhead;
+      const pass = Math.floor((beats + ctx.lookAhead * transport.bpm.value / 60) / form().loopBeats);
+      setPass(pass, at);
+      // The bed is an unsynced Tone.Player: move it with the transport, or its drums stay off the corrected beat until the next pass.
+      if (bedOnRef.current && bedRef.current) playBed(at, pass, transport.ticks * secondsPerTick);
     }
-  }, [form, setPass, syncPosition]);
+  }, [form, setPass, syncPosition, playBed]);
 
   // A different lick (e.g. today's lick arriving while the fallback plays)
   // never plays inside the previous lick's form, tempo or groove.
