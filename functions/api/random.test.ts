@@ -67,15 +67,15 @@ describe("checkRateLimit", () => {
 });
 
 describe("POST /api/random", () => {
-  it.each(["error", "truncated"])("does not declare success after an upstream %s stream", async (ending) => {
-    const delta = { type: "content_block_delta", delta: { type: "text_delta", text: JSON.stringify(FALLBACK_LICK) } };
+  it.each(["error", "length", "truncated"])("does not declare success after an upstream %s stream", async (ending) => {
+    const delta = { choices: [{ delta: { content: JSON.stringify(FALLBACK_LICK) } }] };
     const frames = `data: ${JSON.stringify(delta)}\n\n` + (ending === "error"
-      ? 'event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}\n\n'
-      : "");
+      ? 'data: {"error":{"message":"Overloaded"}}\n\ndata: [DONE]\n\n'
+      : ending === "length" ? 'data: {"choices":[{"finish_reason":"length"}]}\n\ndata: [DONE]\n\n' : "");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(frames)));
     const response = await onRequestPost({
       request: new Request("https://app.test/api/random", { method: "POST", body: JSON.stringify({ genre: "jazz", bars: 4 }) }),
-      env: { ANTHROPIC_API_KEY: "test" },
+      env: { OPENROUTER_API_KEY: "test" },
     } as Parameters<typeof onRequestPost>[0]);
     const body = await response.text();
     expect(body).toContain("event: error");
@@ -83,20 +83,20 @@ describe("POST /api/random", () => {
   });
 
   it("completes a valid provider stream", async () => {
-    const delta = { type: "content_block_delta", delta: { type: "text_delta", text: JSON.stringify(FALLBACK_LICK) } };
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(`data: ${JSON.stringify(delta)}\n\ndata: {"type":"message_stop"}\n\n`)));
+    const delta = { choices: [{ delta: { content: JSON.stringify(FALLBACK_LICK) } }] };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(`data: ${JSON.stringify(delta)}\n\ndata: [DONE]\n\n`)));
     const response = await onRequestPost({
       request: new Request("https://app.test/api/random", { method: "POST", body: JSON.stringify({ genre: "jazz", bars: 4 }) }),
-      env: { ANTHROPIC_API_KEY: "test" },
+      env: { OPENROUTER_API_KEY: "test" },
     } as Parameters<typeof onRequestPost>[0]);
     expect(await response.text()).toContain("event: done");
   });
   it("rejects notation that disagrees with playback before declaring success", async () => {
-    const delta = { type: "content_block_delta", delta: { type: "text_delta", text: JSON.stringify({ ...FALLBACK_LICK, notes: FALLBACK_LICK.notes.slice(1) }) } };
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(`data: ${JSON.stringify(delta)}\n\ndata: {"type":"message_stop"}\n\n`)));
+    const delta = { choices: [{ delta: { content: JSON.stringify({ ...FALLBACK_LICK, notes: FALLBACK_LICK.notes.slice(1) }) } }] };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(`data: ${JSON.stringify(delta)}\n\ndata: [DONE]\n\n`)));
     const response = await onRequestPost({
       request: new Request("https://app.test/api/random", { method: "POST", body: JSON.stringify({ genre: "jazz", bars: 4 }) }),
-      env: { ANTHROPIC_API_KEY: "test" },
+      env: { OPENROUTER_API_KEY: "test" },
     } as Parameters<typeof onRequestPost>[0]);
     const body = await response.text();
     expect(body).toContain("event: error");

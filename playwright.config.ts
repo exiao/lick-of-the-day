@@ -43,8 +43,7 @@ export default defineConfig({
       timeout: 120_000,
       env: {
         LICK_API_ORIGIN: 'http://127.0.0.1:4319',
-        ANTHROPIC_API_KEY: 'qa-private-anthropic-marker',
-        XAI_API_KEY: 'qa-private-xai-marker',
+        OPENROUTER_API_KEY: 'qa-private-openrouter-marker',
       },
     },
   ],

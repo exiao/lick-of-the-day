@@ -1,21 +1,21 @@
 import { describe, it, expect } from "vitest";
-import { AnthropicSSEParser, sseData, sseDone, sseError } from "./sse";
+import { SSEParser, sseData, sseDone, sseError } from "./sse";
 
-describe("AnthropicSSEParser", () => {
+describe("SSEParser", () => {
   it("splits complete events and yields their data lines", () => {
-    const p = new AnthropicSSEParser();
+    const p = new SSEParser();
     const out = p.push("event: foo\ndata: {\"a\":1}\n\nevent: bar\ndata: {\"b\":2}\n\n");
     expect(out).toEqual(['{"a":1}', '{"b":2}']);
   });
 
   it("buffers a partial event across chunk boundaries", () => {
-    const p = new AnthropicSSEParser();
+    const p = new SSEParser();
     expect(p.push("event: x\ndata: {\"hal")).toEqual([]); // incomplete
     expect(p.push('f":true}\n\n')).toEqual(['{"half":true}']);
   });
 
   it("handles a delta split mid-token", () => {
-    const p = new AnthropicSSEParser();
+    const p = new SSEParser();
     const frames = [
       'data: {"type":"content_block_delta","del',
       'ta":{"type":"text_delta","text":"abc"}}\n\n',
@@ -27,7 +27,7 @@ describe("AnthropicSSEParser", () => {
   });
 
   it("splits events when a proxy normalizes line endings to CRLF", () => {
-    const p = new AnthropicSSEParser();
+    const p = new SSEParser();
     const out = p.push("event: foo\r\ndata: {\"a\":1}\r\n\r\nevent: bar\r\ndata: {\"b\":2}\r\n\r\n");
     expect(out).toEqual(['{"a":1}', '{"b":2}']);
   });

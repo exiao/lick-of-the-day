@@ -7,12 +7,10 @@ const VALID = JSON.stringify(FALLBACK_LICK);
 // Playable but off-grid: one note dropped, so notes no longer fill 4 bars and
 // no longer match the ABC.
 const OFF_GRID = JSON.stringify({ ...FALLBACK_LICK, title: "Off grid", notes: FALLBACK_LICK.notes.slice(1) });
-const grokReply = (content: string) => Response.json({ choices: [{ message: { content } }] });
-const haikuReply = (text: string) => Response.json({ content: [{ type: "text", text }] });
+const reply = (content: string) => Response.json({ choices: [{ message: { content } }] });
 const ENV = (put: ReturnType<typeof vi.fn>) => ({
   CRON_TRIGGER_TOKEN: "trigger-token",
-  XAI_API_KEY: "xai-key",
-  ANTHROPIC_API_KEY: "anthropic-key",
+  OPENROUTER_API_KEY: "router-key",
   LICK_STORE: { put },
 }) as never;
 const trigger = () => new Request("https://cron.test/trigger", { method: "POST", headers: { Authorization: "Bearer trigger-token" } });
@@ -26,7 +24,7 @@ describe("daily lick cron worker", () => {
 
   it.each([undefined, "wrong-token"])("denies an unauthorized trigger before calling providers (%s)", async (token) => {
     const put = vi.fn();
-    const fetchMock = vi.fn(async () => grokReply(VALID));
+    const fetchMock = vi.fn(async () => reply(VALID));
     vi.stubGlobal("fetch", fetchMock);
     const response = await worker.fetch(new Request("https://cron.test/trigger", {
       method: "POST",
@@ -37,12 +35,12 @@ describe("daily lick cron worker", () => {
     expect(put).not.toHaveBeenCalled();
   });
 
-  it("falls back with a descriptive error when Grok returns empty content", async () => {
+  it("retries with a descriptive error when OpenRouter returns empty content", async () => {
     const put = vi.fn().mockResolvedValue(undefined);
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "" } }] }))
-      .mockResolvedValueOnce(haikuReply(VALID));
+      .mockResolvedValueOnce(reply(VALID));
     vi.stubGlobal("fetch", fetchMock);
 
     const response = await worker.fetch(trigger(), ENV(put));
@@ -51,31 +49,34 @@ describe("daily lick cron worker", () => {
     // Two writes: the daily:<date> key and the daily:latest pointer (added when
     // the cron worker adopted main's stale-while-revalidate pointer scheme).
     expect(put).toHaveBeenCalledTimes(2);
-    expect(error).toHaveBeenCalledWith(expect.stringContaining("xAI API returned empty content"));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("OpenRouter returned empty content"));
   });
 
-  it("bounds the Grok request so a stalled provider reaches the fallback", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(grokReply(VALID));
+  it("bounds the OpenRouter request so a stalled provider can be retried", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(VALID));
     vi.stubGlobal("fetch", fetchMock);
 
     await worker.fetch(trigger(), ENV(vi.fn().mockResolvedValue(undefined)));
 
     expect(fetchMock).toHaveBeenCalledWith(
-      "https://api.x.ai/v1/chat/completions",
-      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      "https://openrouter.ai/api/v1/chat/completions",
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        headers: expect.objectContaining({ Authorization: "Bearer router-key" }),
+      }),
     );
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ model: "meta/muse-ember-1.1", stream: false });
   });
 
   it("pre-generates tomorrow's key before the UTC day boundary", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-16T23:45:00.000Z"));
     const put = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(grokReply(JSON.stringify({ ...FALLBACK_LICK, id: "model-id" }))));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply(JSON.stringify({ ...FALLBACK_LICK, id: "model-id" }))));
 
     await worker.scheduled({} as never, {
       CRON_TRIGGER_TOKEN: "trigger-token",
-      XAI_API_KEY: "xai-key",
-      ANTHROPIC_API_KEY: "anthropic-key",
+      OPENROUTER_API_KEY: "router-key",
       LICK_STORE: { put },
     } as never, {} as never);
 
@@ -87,12 +88,12 @@ describe("daily lick cron worker", () => {
     );
   });
 
-  it("regenerates with haiku when grok's lick is off-grid", async () => {
+  it("regenerates when the lick is off-grid", async () => {
     const put = vi.fn().mockResolvedValue(undefined);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(grokReply(OFF_GRID))
-      .mockResolvedValueOnce(haikuReply(VALID));
+      .mockResolvedValueOnce(reply(OFF_GRID))
+      .mockResolvedValueOnce(reply(VALID));
     vi.stubGlobal("fetch", fetchMock);
 
     await worker.fetch(trigger(), ENV(put));
@@ -105,9 +106,9 @@ describe("daily lick cron worker", () => {
     const put = vi.fn().mockResolvedValue(undefined);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(grokReply('{"title":"no notes"}'))
-      .mockResolvedValueOnce(haikuReply(OFF_GRID))
-      .mockResolvedValueOnce(haikuReply(OFF_GRID));
+      .mockResolvedValueOnce(reply('{"title":"no notes"}'))
+      .mockResolvedValueOnce(reply(OFF_GRID))
+      .mockResolvedValueOnce(reply(OFF_GRID));
     vi.stubGlobal("fetch", fetchMock);
 
     const response = await worker.fetch(trigger(), ENV(put));
@@ -121,8 +122,8 @@ describe("daily lick cron worker", () => {
     const put = vi.fn().mockResolvedValue(undefined);
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     vi.stubGlobal("fetch", vi.fn()
-      .mockResolvedValueOnce(grokReply('{"title":"no notes"}'))
-      .mockResolvedValue(haikuReply('{"title":"no notes"}')));
+      .mockResolvedValueOnce(reply('{"title":"no notes"}'))
+      .mockResolvedValue(reply('{"title":"no notes"}')));
 
     await expect(worker.scheduled({} as never, ENV(put), {} as never)).rejects.toThrow('No valid daily lick');
     expect(put).not.toHaveBeenCalled();

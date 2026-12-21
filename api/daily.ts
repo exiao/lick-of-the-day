@@ -1,11 +1,8 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import Anthropic from "@anthropic-ai/sdk";
-import { buildLickPrompt } from "../functions/_shared/prompt";
 import type { Genre, Lick } from "../src/types/lick";
 import { FALLBACK_LICK } from "../functions/_shared/fallback";
-import { parseLickJSON, replyText } from "../functions/_shared/lick-json";
 import { checkLick, describeIssues } from "../functions/_shared/validate";
-import { FAST_LICK_MODEL, FAST_LICK_MAX_TOKENS } from "../functions/_shared/lick-config";
+import { generateDaily } from "../functions/_shared/openrouter";
 
 const GENRES: Genre[] = ["jazz", "blues", "funk", "rnb", "bossa"];
 
@@ -47,19 +44,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const genre = GENRES[getDayOfYear() % GENRES.length];
 
   try {
-    const client = new Anthropic();
-    const { system, user } = buildLickPrompt(genre, 4);
-
-    const message = await client.messages.create({
-      model: FAST_LICK_MODEL,
-      max_tokens: FAST_LICK_MAX_TOKENS,
-      system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
-      messages: [{ role: "user", content: user }],
-    }, {
-      headers: { "anthropic-beta": "prompt-caching-2024-07-31" },
-    });
-
-    const parsed = parseLickJSON(replyText(message.content), 4);
+    const parsed = await generateDaily(process.env.OPENROUTER_API_KEY, genre);
     const issues = checkLick(parsed, 4);
     if (issues.fatal.length > 0 || issues.strict.length > 0) throw new Error(`Generated lick is unusable: ${describeIssues(issues)}`);
     const lick = { ...parsed, id: dayKey } as unknown as Lick;

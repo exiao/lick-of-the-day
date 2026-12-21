@@ -19,7 +19,6 @@
     "qa:jam": "playwright test --config playwright.jam.config.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.79.0",
     "@tailwindcss/vite": "^4.3.3",
     "abcjs": "^6.6.2",
     "react": "^19.2.4",

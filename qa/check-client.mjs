@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // The fixture build receives dummy credentials so Vite substitutions are detectable.
-const keys = ['ANTHROPIC_API_KEY', 'XAI_API_KEY'];
+const keys = ['OPENROUTER_API_KEY'];
 const markers = keys.map(key => {
   const value = process.env[key];
   if (!value) throw new Error(`Missing fixture value for ${key}`);

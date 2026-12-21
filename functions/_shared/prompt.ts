@@ -227,8 +227,7 @@ const GENRE_EXAMPLES: Record<Genre, string> = {
 };
 
 export function buildLickPrompt(genre: Genre, bars: number): { system: string; user: string } {
-  // SYSTEM: fully static across every request so prompt caching (cache_control
-  // on this block) produces real cache hits. No genre/bars interpolation here.
+  // Keep the system prompt static across genres and bar counts.
   const system = `You are a music theory expert and composer. You generate musical licks as structured JSON data. Your licks must be:
 - Musically valid and idiomatic to the requested genre
 - Playable on piano with one hand

@@ -1,13 +1,11 @@
-import { buildLickPrompt } from "../_shared/prompt";
 import { FALLBACK_LICK } from "../_shared/fallback";
 import { validateNotes } from "../_shared/parse";
-import { parseLickJSON, replyText } from "../_shared/lick-json";
 import { checkLick, describeIssues } from "../_shared/validate";
-import { FAST_LICK_MODEL, FAST_LICK_MAX_TOKENS } from "../_shared/lick-config";
+import { generateDaily } from "../_shared/openrouter";
 import type { CoordinatorNamespace } from "../_shared/coordinator";
 
 interface Env {
-  ANTHROPIC_API_KEY: string;
+  OPENROUTER_API_KEY: string;
   LICK_STORE: KVNamespace;
   LICK_COORDINATOR?: CoordinatorNamespace;
 }
@@ -60,30 +58,7 @@ function readCachedLick(raw: string) {
 async function generateAndCacheDailyLick(env: Env, dayKey: string): Promise<Record<string, unknown>> {
   try {
     const genre = GENRES[getDayOfYear(new Date(`${dayKey}T00:00:00Z`)) % GENRES.length];
-    const { system, user } = buildLickPrompt(genre, 4);
-
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": env.ANTHROPIC_API_KEY,
-        "anthropic-version": "2023-06-01",
-        "anthropic-beta": "prompt-caching-2024-07-31",
-      },
-      body: JSON.stringify({
-        model: FAST_LICK_MODEL,
-        max_tokens: FAST_LICK_MAX_TOKENS,
-        system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
-        messages: [{ role: "user", content: user }],
-      }),
-    });
-
-    if (!res.ok) {
-      throw new Error(`Anthropic API error: ${res.status} ${await res.text()}`);
-    }
-
-    const data = (await res.json()) as { content: { type: string; text?: string }[] };
-    const parsed = parseLickJSON(replyText(data.content), 4);
+    const parsed = await generateDaily(env.OPENROUTER_API_KEY, genre);
     const issues = checkLick(parsed, 4);
     if (issues.fatal.length > 0 || issues.strict.length > 0) {
       throw new Error(`Generated lick is unusable: ${describeIssues(issues)}`);

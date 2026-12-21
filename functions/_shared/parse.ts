@@ -1,4 +1,4 @@
-/** Strip markdown fences and extract JSON from Claude's response */
+/** Strip markdown fences and extract JSON from the model's response */
 export function extractJSON(text: string): string {
   // Strip ```json ... ``` wrapping
   const fenced = text.match(/```(?:json)?\s*\n?([\s\S]*?)```/);
