@@ -1,6 +1,7 @@
 // Shared piano audio infrastructure: a self-hosted Salamander Grand sampler plus
-// a gentle master chain (small room reverb + brickwall limiter) so melody and
-// chord backing never clip when played together.
+// the master chain. The app's instruments share one small room, and that room
+// and the AI band meet on a gently compressed bus, so they sound like one band
+// in one place instead of a dry app on top of a recording.
 //
 // Everything here is a lazily-created app-level singleton. Nodes are created on
 // the first user gesture (after the AudioContext is running) and live for the
@@ -10,6 +11,7 @@
 
 import type * as Tone from "tone";
 import { getTone } from "./tone-loader";
+import { createCompChannel, createLeadChannel } from "../audio/band-sound";
 
 // Salamander subset: one sample every 3 semitones (C, D#, F#, A) across the
 // piano range. Tone.Sampler pitch-shifts the nearest sample to fill the gaps.
@@ -26,21 +28,43 @@ const SAMPLE_URLS: Record<string, string> = {
 };
 
 let masterInput: Tone.Reverb | null = null;
+let masterBus: Tone.Compressor | null = null;
 let sampler: Tone.Sampler | null = null;
+// A second piano on the same samples for the comping hand. Releasing a note on a
+// Tone.Sampler lets go of every sounding copy of that pitch, so with one piano a
+// comp chord ending would cut off a melody note or a held key on the same pitch.
+let compSampler: Tone.Sampler | null = null;
+let pianoCompChannel: Tone.InputNode | null = null;
+let leadChannel: Tone.InputNode | null = null;
 let samplerLoaded = false;
 let samplerConnected = false;
 
 /**
- * The master chain input node. Instruments connect here; signal flows
- * reverb (small room, low wet) -> limiter (brickwall at -1 dB) -> destination.
- * Created once, lazily, on the first call.
+ * The bus everything ends on: light compression that glues the parts together,
+ * a little tape-style warmth, then a brickwall limiter at -1 dB. The AI band's
+ * recording joins here (it brings its own room). Created once, lazily.
+ */
+export function getMasterBus(): Tone.Compressor {
+  if (!masterBus) {
+    const Tone = getTone();
+    const limiter = new Tone.Limiter(-1).toDestination();
+    const warmth = new Tone.Chebyshev({ order: 2, wet: 0.06 });
+    const glue = new Tone.Compressor({ threshold: -20, ratio: 2, attack: 0.03, release: 0.25, knee: 10 });
+    glue.chain(warmth, limiter);
+    masterBus = glue;
+  }
+  return masterBus;
+}
+
+/**
+ * Where the app's instruments connect: one short room (so the piano, bass and
+ * comp sit in the same space as the band's drums), then the master bus.
  */
 export function getMasterChain(): Tone.Reverb {
   if (!masterInput) {
     const Tone = getTone();
-    const limiter = new Tone.Limiter(-1).toDestination();
-    const reverb = new Tone.Reverb({ decay: 1.3, preDelay: 0.01, wet: 0.14 });
-    reverb.connect(limiter);
+    const reverb = new Tone.Reverb({ decay: 0.8, preDelay: 0.012, wet: 0.2 });
+    reverb.connect(getMasterBus());
     masterInput = reverb;
   }
   return masterInput;
@@ -55,15 +79,23 @@ export function getMasterChain(): Tone.Reverb {
 export function getPianoSampler(): Tone.Sampler {
   if (!sampler) {
     const Tone = getTone();
-    sampler = new Tone.Sampler({
+    const lead = sampler = new Tone.Sampler({ release: 1.2 });
+    const comp = compSampler = new Tone.Sampler({ attack: 0.004, release: 0.25 });
+    // The samples are downloaded and decoded once and shared by both pianos.
+    const buffers = new Tone.ToneAudioBuffers({
       urls: SAMPLE_URLS,
       baseUrl: SAMPLE_BASE_URL,
-      release: 1.2,
-      onload: () => { samplerLoaded = true; },
-      // If any sample fails to fetch (bad deploy, 404, offline), Tone's internal
-      // load promise rejects and onload never fires — playback silently stays on
-      // the synth fallback forever. Surface it so a broken samples deploy is
-      // diagnosable instead of an invisible "why does it still sound synthy".
+      onload: () => {
+        for (const note of Object.keys(SAMPLE_URLS)) {
+          lead.add(note as Tone.Unit.Note, buffers.get(note));
+          comp.add(note as Tone.Unit.Note, buffers.get(note));
+        }
+        samplerLoaded = true;
+      },
+      // If any sample fails to fetch (bad deploy, 404, offline), onload never
+      // fires and playback silently stays on the synth fallback forever. Surface
+      // it so a broken samples deploy is diagnosable instead of an invisible
+      // "why does it still sound synthy".
       onerror: (err: Error) => {
         console.warn("[piano-sampler] sample load failed; staying on synth fallback:", err);
       },
@@ -75,10 +107,29 @@ export function getPianoSampler(): Tone.Sampler {
   // or fail on iOS/Safari. Playback paths call unlockAudio() first, so by the
   // time a note is triggered the context is running and this connect fires.
   if (!samplerConnected && getTone().getContext().state === "running") {
-    sampler.connect(getMasterChain());
+    sampler.connect(getLeadChannel());
+    compSampler?.connect(getPianoCompChannel());
     samplerConnected = true;
   }
   return sampler;
+}
+
+/** The lead's channel, shared by the sampled piano and its synth stand-in. */
+export function getLeadChannel(): Tone.InputNode {
+  if (!leadChannel) leadChannel = createLeadChannel(getTone(), getMasterChain());
+  return leadChannel;
+}
+
+/** The comping piano's channel (panned, quieter, darker), shared by the sampled piano and its synth stand-in. */
+export function getPianoCompChannel(): Tone.InputNode {
+  if (!pianoCompChannel) pianoCompChannel = createCompChannel(getTone(), getMasterChain(), "piano").input;
+  return pianoCompChannel;
+}
+
+/** The comping hand's piano (same samples, its own notes). Ready when isSamplerReady(). */
+export function getCompSampler(): Tone.Sampler {
+  getPianoSampler();
+  return compSampler!;
 }
 
 /** Whether the sampler has finished loading its samples and will produce sound. */
