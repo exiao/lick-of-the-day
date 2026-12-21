@@ -9,3 +9,5 @@ Use P0 only for active exploitability or certain production data loss or corrupt
 
 End with `N P0, M P1, K P2, J P3 — top issue: <one sentence>`. With no P0–P2, use “No blocking issues.”
 <!-- CODEX-ONLY:END -->
+
+For a focused fix, start in the relevant code. Check [jam rooms](README.md#jam-rooms-multiplayer) for shared timing, [the feature map](qa/feature-map.md) for regression coverage and [deployment](README.md#deployment) only for releases. Use fixtures for practice checks. Keep API keys server-side and get approval for live generation or deployment.
