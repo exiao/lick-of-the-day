@@ -1,10 +1,11 @@
 import { FALLBACK_LICK } from "../_shared/fallback";
 import { validateNotes } from "../_shared/parse";
 import { checkLick, describeIssues } from "../_shared/validate";
-import { generateDaily } from "../_shared/openrouter";
+import { generateDaily } from "../_shared/generation";
 import type { CoordinatorNamespace } from "../_shared/coordinator";
 
 interface Env {
+  LICK_PROXY_KEY?: string;
   OPENROUTER_API_KEY: string;
   LICK_STORE: KVNamespace;
   LICK_COORDINATOR?: CoordinatorNamespace;
@@ -58,7 +59,7 @@ function readCachedLick(raw: string) {
 async function generateAndCacheDailyLick(env: Env, dayKey: string): Promise<Record<string, unknown>> {
   try {
     const genre = GENRES[getDayOfYear(new Date(`${dayKey}T00:00:00Z`)) % GENRES.length];
-    const parsed = await generateDaily(env.OPENROUTER_API_KEY, genre);
+    const parsed = await generateDaily(env, genre);
     const issues = checkLick(parsed, 4);
     if (issues.fatal.length > 0 || issues.strict.length > 0) {
       throw new Error(`Generated lick is unusable: ${describeIssues(issues)}`);

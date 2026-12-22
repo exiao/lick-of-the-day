@@ -43,6 +43,7 @@ export default defineConfig({
       timeout: 120_000,
       env: {
         LICK_API_ORIGIN: 'http://127.0.0.1:4319',
+        LICK_PROXY_KEY: 'qa-private-lick-proxy-marker',
         OPENROUTER_API_KEY: 'qa-private-openrouter-marker',
       },
     },

@@ -17,14 +17,14 @@ Practice and pick up a new lick every day. AI-generated musical licks across jaz
 - abcjs (sheet music rendering)
 - Tone.js (audio playback)
 - Tailwind CSS
-- OpenRouter (meta/muse-ember-1.1) for lick generation, with Server-Sent Events for random licks
+- Claude Opus 5.6 through the proxy for lick generation, with OpenRouter Ember 1.1 as backup and Server-Sent Events for random licks
 
 ## Architecture
 
 The app ships against two runtimes that are kept in lockstep:
 
 - **Cloudflare Pages** (primary, live target): the page functions in `functions/api/*` run on the Workers runtime and read/write the daily lick from a KV namespace (`LICK_STORE`). Shared logic lives in `functions/_shared/*`.
-- **Vercel** (parallel): the Node serverless handlers in `api/*` use the same OpenRouter client, prompts and SSE helpers from `functions/_shared/*`.
+- **Vercel** (parallel): the Node serverless handlers in `api/*` use the same generation client, prompts and SSE helpers from `functions/_shared/*`.
 
 The **daily lick** is pre-generated into KV by a separate scheduled worker (`workers/daily-lick-cron`, runs at 23:45 UTC for the next day), so `/api/daily` is almost always an instant cache hit. The interactive wait happens only on the cold path of `/api/random`, which is why that endpoint streams.
 
@@ -149,7 +149,7 @@ npm run qa:jam    # includes the band in a room, against a fixture bed (no model
 
 ### Cloudflare Pages (primary)
 
-The existing `lick-of-the-day` Pages project uses direct upload. Merging alone does not deploy it. `wrangler.toml` configures the `dist` output, `LICK_STORE` KV namespace, and `LICK_COORDINATOR` binding. Set `OPENROUTER_API_KEY` separately on Pages and the daily cron worker. Both generate customer-facing licks. The worker retries up to twice on Ember and preserves cached music if all attempts fail. Optional band backing tracks use `FAL_KEY` on Pages for ElevenLabs music generation.
+The existing `lick-of-the-day` Pages project uses direct upload. Merging alone does not deploy it. `wrangler.toml` configures the `dist` output, `LICK_STORE` KV namespace, and `LICK_COORDINATOR` binding. Set server-only `LICK_PROXY_KEY` and `OPENROUTER_API_KEY` separately on Pages and the cron Worker. Daily and random licks prefer `claude-opus-5-6` on the proxy. Missing proxy credentials, failures before streaming text, and invalid daily output fall back to OpenRouter Ember 1.1. A partial random stream fails without mixing two compositions. The worker preserves cached music if all attempts fail. Optional band backing tracks use `FAL_KEY` on Pages for ElevenLabs music generation.
 
 From a clean `main` checkout, with `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID` supplied in your environment:
@@ -168,7 +168,7 @@ project's production `main` branch with the current Git SHA. It stops on failure
 
 ### Vercel (parallel)
 
-Set `OPENROUTER_API_KEY` in environment variables, then:
+Set `LICK_PROXY_KEY` and `OPENROUTER_API_KEY` in server environment variables, then:
 
 ```bash
 vercel

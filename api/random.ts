@@ -1,7 +1,7 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { buildLickPrompt } from "../functions/_shared/prompt";
 import type { Genre } from "../src/types/lick";
-import { requestLick, readLickStream } from "../functions/_shared/openrouter";
+import { requestLick, readLickStream } from "../functions/_shared/generation";
 import { validateNotes } from "../functions/_shared/parse";
 import { parseLickJSON } from "../functions/_shared/lick-json";
 import { checkLick, describeIssues } from "../functions/_shared/validate";
@@ -71,13 +71,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   };
 
   try {
-    const upstream = await requestLick(process.env.OPENROUTER_API_KEY, prompt, true, abort.signal);
+    const { response: upstream, retry } = await requestLick({ LICK_PROXY_KEY: process.env.LICK_PROXY_KEY, OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY }, prompt, abort.signal);
     if (!upstream.ok || !upstream.body) throw new Error(`OpenRouter API error: ${upstream.status}`);
     const assembled = await readLickStream(upstream.body.getReader(), (delta) => {
       if (clientGone) return;
       ensureHeaders();
       res.write(sseData(delta));
-    });
+    }, retry);
 
     if (clientGone) {
       res.end();

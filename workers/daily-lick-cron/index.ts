@@ -1,4 +1,4 @@
-import { generateDaily } from "../../functions/_shared/openrouter";
+import { generateDaily } from "../../functions/_shared/generation";
 import { checkLick, describeIssues } from "../../functions/_shared/validate";
 import { routeJamRoom } from "./jam-room";
 
@@ -6,6 +6,7 @@ export { JamRoom } from "./jam-room";
 
 interface Env {
   JAM_ROOM?: Parameters<typeof routeJamRoom>[1];
+  LICK_PROXY_KEY?: string;
   OPENROUTER_API_KEY: string;
   CRON_TRIGGER_TOKEN?: string;
   LICK_STORE: KVNamespace;
@@ -109,7 +110,7 @@ function pickGenre(now = new Date()): Genre {
 async function generateDailyLick(genre: Genre, env: Env, dayKey: string) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      const lick = await generateDaily(env.OPENROUTER_API_KEY, genre, AbortSignal.timeout(150_000));
+      const lick = await generateDaily(env, genre, true);
       const issues = checkLick(lick, 4);
       if (issues.fatal.length === 0 && issues.strict.length === 0) return { ...lick, id: dayKey };
       console.warn(`Daily lick attempt ${attempt} failed validation: ${describeIssues(issues)}`);

@@ -2,11 +2,12 @@ import { buildLickPrompt } from "../_shared/prompt";
 import { validateNotes } from "../_shared/parse";
 import { parseLickJSON } from "../_shared/lick-json";
 import { checkLick, describeIssues } from "../_shared/validate";
-import { requestLick, readLickStream } from "../_shared/openrouter";
+import { requestLick, readLickStream } from "../_shared/generation";
 import { SSE_HEADERS, sseData, sseDone, sseError } from "../_shared/sse";
 import type { CoordinatorNamespace } from "../_shared/coordinator";
 
 interface Env {
+  LICK_PROXY_KEY?: string;
   OPENROUTER_API_KEY: string;
   LICK_STORE: KVNamespace;
   LICK_COORDINATOR?: CoordinatorNamespace;
@@ -62,13 +63,14 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   const abort = new AbortController();
 
   let upstream: Response;
+  let retry: (() => Promise<Response>) | undefined;
   try {
-    upstream = await requestLick(context.env.OPENROUTER_API_KEY, prompt, true, abort.signal);
+    ({ response: upstream, retry } = await requestLick(context.env, prompt, abort.signal));
   } catch (err) {
     // Network failure before any streaming — return a real error status, the
     // same shape the non-streaming handler used to. (Parity with Vercel, which
     // also returns a 502 status when nothing has streamed yet.)
-    console.error("OpenRouter fetch failed:", err);
+    console.error("Music generation fetch failed:", err);
     return Response.json({ error: "Failed to generate lick" }, { status: 502 });
   }
 
@@ -88,7 +90,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         if (!closed) controller.enqueue(encoder.encode(s));
       };
       try {
-        const assembled = await readLickStream(reader, (delta) => safeEnqueue(sseData(delta)));
+        const assembled = await readLickStream(reader, (delta) => safeEnqueue(sseData(delta)), retry);
         // Validate the assembled JSON before declaring success.
         const parsed = parseLickJSON(assembled, requestedBars);
         const issues = checkLick(parsed, requestedBars);
