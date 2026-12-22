@@ -17,7 +17,7 @@ export function requestLick(
     body: JSON.stringify({
       model: "meta/muse-ember-1.1",
       reasoning: { effort: "low", exclude: true },
-      max_tokens: stream ? 24000 : 4096,
+      max_tokens: stream ? 24000 : 8192,
       stream,
       messages: [
         { role: "system", content: system },
