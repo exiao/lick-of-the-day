@@ -1,5 +1,6 @@
 name = "lick-of-the-day"
 compatibility_date = "2024-12-01"
+compatibility_flags = ["fetch_redirect_error"]
 pages_build_output_dir = "dist"
 
 [[kv_namespaces]]
