@@ -1,6 +1,7 @@
 name = "lick-of-the-day-cron"
 main = "index.ts"
 compatibility_date = "2024-12-01"
+compatibility_flags = ["fetch_redirect_error"]
 
 # Secrets (set via `wrangler secret put <NAME>`, do not commit):
 #   CRON_TRIGGER_TOKEN optional bearer token for manual POST /trigger; disabled if unset
