@@ -1,22 +1,12 @@
-import { buildLickPrompt } from "../../functions/_shared/prompt";
-import { parseLickJSON, replyText } from "../../functions/_shared/lick-json";
+import { generateDaily } from "../../functions/_shared/openrouter";
 import { checkLick, describeIssues } from "../../functions/_shared/validate";
-import {
-  LICK_MODEL,
-  LICK_MAX_TOKENS,
-  LICK_THINKING,
-  LICK_TIMEOUT_MS,
-  GROK_MODEL,
-  GROK_MAX_TOKENS,
-} from "../../functions/_shared/lick-config";
 import { routeJamRoom } from "./jam-room";
 
 export { JamRoom } from "./jam-room";
 
 interface Env {
   JAM_ROOM?: Parameters<typeof routeJamRoom>[1];
-  ANTHROPIC_API_KEY: string;
-  XAI_API_KEY: string;
+  OPENROUTER_API_KEY: string;
   CRON_TRIGGER_TOKEN?: string;
   LICK_STORE: KVNamespace;
 }
@@ -40,10 +30,6 @@ interface DurableObjectStateLike {
 type Genre = "jazz" | "blues" | "funk" | "rnb" | "bossa";
 const GENRES: Genre[] = ["jazz", "blues", "funk", "rnb", "bossa"];
 const DAY_MS = 24 * 60 * 60 * 1000;
-// Grok normally takes about 145s; cap a stalled request well below the cron's
-// 15-minute wall-time so generateDailyLick can still fall back to Haiku.
-const GROK_TIMEOUT_MS = 5 * 60 * 1000;
-
 // Pointer to the most-recent lick, kept in sync with the day key so the Pages
 // function can serve it stale-while-revalidate on a same-day cache miss.
 const LATEST_KEY = "daily:latest";
@@ -119,105 +105,23 @@ function pickGenre(now = new Date()): Genre {
   return GENRES[dayOfYear % GENRES.length];
 }
 
-// Haiku via Anthropic. Fast (~8s); used as the cron fallback and for all
-// user-facing paths (daily.ts cold-start, random.ts).
-async function generateWithHaiku(genre: Genre, apiKey: string, dayKey: string): Promise<unknown> {
-  const { system, user } = buildLickPrompt(genre, 4);
-
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    signal: AbortSignal.timeout(LICK_TIMEOUT_MS),
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01",
-      "anthropic-beta": "prompt-caching-2024-07-31",
-    },
-    body: JSON.stringify({
-      model: LICK_MODEL,
-      max_tokens: LICK_MAX_TOKENS,
-      thinking: LICK_THINKING,
-      system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
-      messages: [{ role: "user", content: user }],
-    }),
-  });
-
-  if (!res.ok) {
-    throw new Error(`Anthropic API error: ${res.status} ${await res.text()}`);
-  }
-
-  const data = (await res.json()) as { content: { type: string; text?: string }[] };
-  // id goes LAST so the UTC-date key always wins over any id the model emitted
-  // in its JSON (main's daily-cache keying depends on this).
-  return { ...parseLickJSON(replyText(data.content), 4), id: dayKey };
-}
-
-// Grok 4.5 via xAI's OpenAI-compatible chat/completions. Best musical quality
-// (see lick-config note) but ~145s/call due to uncappable reasoning — only
-// acceptable here in the midnight cron where no user waits.
-async function generateWithGrok(genre: Genre, apiKey: string, dayKey: string): Promise<unknown> {
-  const { system, user } = buildLickPrompt(genre, 4);
-
-  const res = await fetch("https://api.x.ai/v1/chat/completions", {
-    method: "POST",
-    signal: AbortSignal.timeout(GROK_TIMEOUT_MS),
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: GROK_MODEL,
-      max_tokens: GROK_MAX_TOKENS,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-    }),
-  });
-
-  if (!res.ok) {
-    throw new Error(`xAI API error: ${res.status} ${await res.text()}`);
-  }
-
-  const data = (await res.json()) as { choices: { message: { content: string } }[] };
-  const rawText = data.choices[0]?.message?.content ?? "";
-  if (!rawText.trim()) {
-    throw new Error("xAI API returned empty content that cannot be parsed as JSON.");
-  }
-  return { ...parseLickJSON(rawText, 4), id: dayKey };
-}
-
-// Generate the daily lick: prefer grok for quality, then haiku (twice). Each
-// candidate must pass checkLick's fatal AND strict tiers, so an off-grid lick
-// (notes not filling the bars, ABC disagreeing with the notes) is regenerated
-// instead of cached for every visitor. Failed runs preserve the previous cache.
-async function generateDailyLick(genre: Genre, env: Env, dayKey: string): Promise<unknown> {
-  const attempts: Array<[string, () => Promise<unknown>]> = [];
-  if (env.XAI_API_KEY) {
-    attempts.push(["grok", () => generateWithGrok(genre, env.XAI_API_KEY, dayKey)]);
-  } else {
-    console.warn("XAI_API_KEY not set; using haiku for daily lick");
-  }
-  attempts.push(["haiku", () => generateWithHaiku(genre, env.ANTHROPIC_API_KEY, dayKey)]);
-  attempts.push(["haiku retry", () => generateWithHaiku(genre, env.ANTHROPIC_API_KEY, dayKey)]);
-
-  for (const [name, generate] of attempts) {
-    let lick: unknown;
+// Only publish a playable, on-grid lick. Bound retries within the 15-minute cron window.
+async function generateDailyLick(genre: Genre, env: Env, dayKey: string) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      lick = await generate();
+      const lick = await generateDaily(env.OPENROUTER_API_KEY, genre, AbortSignal.timeout(150_000));
+      const issues = checkLick(lick, 4);
+      if (issues.fatal.length === 0 && issues.strict.length === 0) return { ...lick, id: dayKey };
+      console.warn(`Daily lick attempt ${attempt} failed validation: ${describeIssues(issues)}`);
     } catch (err) {
-      console.error(`${name} generation failed: ${err}`);
-      continue;
+      console.error(`Daily lick attempt ${attempt} failed: ${err}`);
     }
-    const issues = checkLick(lick, 4);
-    if (issues.fatal.length === 0 && issues.strict.length === 0) return lick;
-    console.warn(`${name} lick failed validation: ${describeIssues(issues)}`);
   }
   throw new Error("No valid daily lick after generation attempts");
 }
 
 export default {
-  // Runs before midnight UTC so Grok is ready before Pages starts serving the new day.
+  // Runs before midnight UTC so the lick is ready before Pages starts serving the new day.
   async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
     const tomorrow = new Date(Date.now() + DAY_MS);
     const dayKey = getDayKey(tomorrow);

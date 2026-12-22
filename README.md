@@ -17,18 +17,16 @@ Practice and pick up a new lick every day. AI-generated musical licks across jaz
 - abcjs (sheet music rendering)
 - Tone.js (audio playback)
 - Tailwind CSS
-- Claude API (lick generation), streamed via Server-Sent Events
+- OpenRouter (meta/muse-ember-1.1) for lick generation, with Server-Sent Events for random licks
 
 ## Architecture
 
 The app ships against two runtimes that are kept in lockstep:
 
 - **Cloudflare Pages** (primary, live target): the page functions in `functions/api/*` run on the Workers runtime and read/write the daily lick from a KV namespace (`LICK_STORE`). Shared logic lives in `functions/_shared/*`.
-- **Vercel** (parallel): the Node serverless handlers in `api/*` mirror the same behavior using the Anthropic SDK and import shared logic from `src/utils/*`.
+- **Vercel** (parallel): the Node serverless handlers in `api/*` use the same OpenRouter client, prompts and SSE helpers from `functions/_shared/*`.
 
-Cloudflare and Vercel cannot import from each other's directories, so a few modules (prompt, parse, SSE helpers) are intentionally duplicated between `functions/_shared/*` and `src/utils/*`. Keep both copies in sync when changing shared logic.
-
-The **daily lick** is pre-generated into KV by a separate scheduled worker (`workers/daily-lick-cron`, runs at midnight UTC), so `/api/daily` is almost always an instant cache hit. The interactive wait happens only on the cold path of `/api/random`, which is why that endpoint streams.
+The **daily lick** is pre-generated into KV by a separate scheduled worker (`workers/daily-lick-cron`, runs at 23:45 UTC for the next day), so `/api/daily` is almost always an instant cache hit. The interactive wait happens only on the cold path of `/api/random`, which is why that endpoint streams.
 
 ## Development
 
@@ -151,7 +149,7 @@ npm run qa:jam    # includes the band in a room, against a fixture bed (no model
 
 ### Cloudflare Pages (primary)
 
-The existing `lick-of-the-day` Pages project uses direct upload. Merging alone does not deploy it. `wrangler.toml` configures the `dist` output, `LICK_STORE` KV namespace, and `LICK_COORDINATOR` binding. Configure `ANTHROPIC_API_KEY` server-side in Cloudflare. The daily-lick cron worker (`workers/daily-lick-cron`) additionally uses `XAI_API_KEY` to generate the daily lick with Grok 4.5 (best musical quality; its ~145s latency is invisible in the midnight cron), falling back to Haiku if the key is unset or the call fails.
+The existing `lick-of-the-day` Pages project uses direct upload. Merging alone does not deploy it. `wrangler.toml` configures the `dist` output, `LICK_STORE` KV namespace, and `LICK_COORDINATOR` binding. Set `OPENROUTER_API_KEY` separately on Pages and the daily cron worker. Both generate customer-facing licks. The worker retries up to twice on Ember and preserves cached music if all attempts fail. Optional band backing tracks use `FAL_KEY` on Pages for ElevenLabs music generation.
 
 From a clean `main` checkout, with `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID` supplied in your environment:
@@ -170,7 +168,7 @@ project's production `main` branch with the current Git SHA. It stops on failure
 
 ### Vercel (parallel)
 
-Set `ANTHROPIC_API_KEY` in environment variables, then:
+Set `OPENROUTER_API_KEY` in environment variables, then:
 
 ```bash
 vercel

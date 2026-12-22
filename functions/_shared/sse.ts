@@ -5,7 +5,7 @@
 //   event: done\ndata: {"id":"<id>"}   terminal success
 //   event: error\ndata: {"error":"<msg>"}  terminal failure
 //
-// The server forwards Anthropic's text deltas verbatim; the client accumulates
+// The server forwards OpenRouter's text deltas verbatim; the client accumulates
 // them and runs the partial-JSON parser. Errors that occur AFTER the 200/SSE
 // headers are sent are signalled via the `error` event (status can't change).
 
@@ -27,10 +27,8 @@ export function sseError(message: string): string {
   return `event: error\ndata: ${JSON.stringify({ error: message })}\n\n`;
 }
 
-// Incrementally splits a raw SSE byte stream into complete `data:` JSON payloads.
-// Anthropic frames each event as `event: <type>\ndata: <json>\n\n`. We only need
-// the data lines. Feed chunks in; get back any newly-completed data payloads.
-export class AnthropicSSEParser {
+// Extract complete data lines, ignoring comments and event names.
+export class SSEParser {
   private buf = "";
 
   push(chunk: string): string[] {

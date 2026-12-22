@@ -1,10 +1,9 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import Anthropic from "@anthropic-ai/sdk";
 import { buildLickPrompt } from "../functions/_shared/prompt";
 import type { Genre } from "../src/types/lick";
-import { LICK_MODEL, LICK_MAX_TOKENS } from "../functions/_shared/lick-config";
+import { requestLick, readLickStream } from "../functions/_shared/openrouter";
 import { validateNotes } from "../functions/_shared/parse";
-import { parseLickJSON, replyText } from "../functions/_shared/lick-json";
+import { parseLickJSON } from "../functions/_shared/lick-json";
 import { checkLick, describeIssues } from "../functions/_shared/validate";
 import { SSE_HEADERS, sseData, sseDone, sseError } from "../functions/_shared/sse";
 
@@ -45,18 +44,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(400).json({ error: "Invalid bars. Must be one of: 2, 4, 6, 8" });
   }
 
-  const { system, user } = buildLickPrompt(genre as Genre, bars);
-  const client = new Anthropic();
-
-  const stream = client.messages.stream(
-    {
-      model: LICK_MODEL,
-      max_tokens: LICK_MAX_TOKENS,
-      system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
-      messages: [{ role: "user", content: user }],
-    },
-    { headers: { "anthropic-beta": "prompt-caching-2024-07-31" } },
-  );
+  const prompt = buildLickPrompt(genre as Genre, bars);
+  const abort = new AbortController();
 
   // Abort the upstream generation if the client goes away, so we don't keep
   // burning tokens writing to a dead socket. Listen on the response, not the
@@ -66,11 +55,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   let clientGone = false;
   const onClose = () => {
     clientGone = true;
-    stream.abort();
+    abort.abort();
   };
   res.on("close", onClose);
 
-  // Defer the SSE 200 until the first delta. Until then, an Anthropic setup or
+  // Defer the SSE 200 until the first delta. Until then, a provider setup or
   // auth failure can still surface as a real error status (parity with the
   // Cloudflare handler, which returns 502 before streaming on upstream errors).
   let headersSent = false;
@@ -82,19 +71,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   };
 
   try {
-    stream.on("text", (delta) => {
+    const upstream = await requestLick(process.env.OPENROUTER_API_KEY, prompt, true, abort.signal);
+    if (!upstream.ok || !upstream.body) throw new Error(`OpenRouter API error: ${upstream.status}`);
+    const assembled = await readLickStream(upstream.body.getReader(), (delta) => {
       if (clientGone) return;
       ensureHeaders();
       res.write(sseData(delta));
     });
 
-    const finalMessage = await stream.finalMessage();
     if (clientGone) {
       res.end();
       return;
     }
     // Validate the assembled lick the same way Cloudflare does before success.
-    const parsed = parseLickJSON(replyText(finalMessage.content), bars);
+    const parsed = parseLickJSON(assembled, bars);
     const issues = checkLick(parsed, bars);
     if (issues.fatal.length > 0 || issues.strict.length > 0) throw new Error(`Generated lick is unusable: ${describeIssues(issues)}`);
     validateNotes(parsed.notes, bars);
@@ -114,6 +104,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     res.write(sseError("Failed to generate lick"));
     res.end();
   } finally {
+    abort.abort();
     res.off("close", onClose);
   }
 }

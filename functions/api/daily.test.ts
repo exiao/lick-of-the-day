@@ -59,7 +59,7 @@ describe("GET /api/daily", () => {
     await store.put("daily:2026-07-15", JSON.stringify({ ...FALLBACK_LICK, id: "2026-07-15" }));
 
     const response = await onRequestGet({
-      env: { ANTHROPIC_API_KEY: "test", LICK_STORE: store },
+      env: { OPENROUTER_API_KEY: "test", LICK_STORE: store },
     } as Parameters<typeof onRequestGet>[0]);
 
     expect(response.headers.get("Cache-Control")).toBe("public, max-age=30, must-revalidate");
@@ -72,12 +72,12 @@ describe("GET /api/daily", () => {
     const stale = { ...FALLBACK_LICK, id: "2026-07-14" };
     await store.put("daily:latest", JSON.stringify(stale));
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
-      content: [{ type: "text", text: JSON.stringify(FALLBACK_LICK) }],
+      choices: [{ message: { content: JSON.stringify(FALLBACK_LICK) } }],
     })));
 
     const pending: Promise<unknown>[] = [];
     const response = await onRequestGet({
-      env: { ANTHROPIC_API_KEY: "test", LICK_STORE: store, LICK_COORDINATOR: new RefreshCoordinator() },
+      env: { OPENROUTER_API_KEY: "test", LICK_STORE: store, LICK_COORDINATOR: new RefreshCoordinator() },
       waitUntil: (promise: Promise<unknown>) => pending.push(promise),
     } as Parameters<typeof onRequestGet>[0]);
 
@@ -96,13 +96,13 @@ describe("GET /api/daily", () => {
     const store = new MemoryKV();
     await store.put("daily:latest", JSON.stringify(FALLBACK_LICK));
     const fetchMock = vi.fn(async () => Response.json({
-      content: [{ type: "text", text: JSON.stringify(FALLBACK_LICK) }],
+      choices: [{ message: { content: JSON.stringify(FALLBACK_LICK) } }],
     }));
     vi.stubGlobal("fetch", fetchMock);
 
     const pending: Promise<unknown>[] = [];
     const context = {
-      env: { ANTHROPIC_API_KEY: "test", LICK_STORE: store, LICK_COORDINATOR: new RefreshCoordinator() },
+      env: { OPENROUTER_API_KEY: "test", LICK_STORE: store, LICK_COORDINATOR: new RefreshCoordinator() },
       waitUntil: (promise: Promise<unknown>) => pending.push(promise),
     } as Parameters<typeof onRequestGet>[0];
 
@@ -123,14 +123,14 @@ describe("GET /api/daily", () => {
     const stale = { ...FALLBACK_LICK, id: "2026-07-14" };
     await store.put("daily:latest", JSON.stringify(stale));
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
-      content: [{ type: "text", text: JSON.stringify(FALLBACK_LICK) }],
+      choices: [{ message: { content: JSON.stringify(FALLBACK_LICK) } }],
     })));
 
     const pending: Promise<unknown>[] = [];
     // No LICK_COORDINATOR binding: acquireRefresh can never return a token, so
     // without the fallback branch today's lick would stay stale forever.
     const response = await onRequestGet({
-      env: { ANTHROPIC_API_KEY: "test", LICK_STORE: store },
+      env: { OPENROUTER_API_KEY: "test", LICK_STORE: store },
       waitUntil: (promise: Promise<unknown>) => pending.push(promise),
     } as Parameters<typeof onRequestGet>[0]);
 
@@ -146,10 +146,10 @@ describe("GET /api/daily", () => {
     const store = new MemoryKV();
     vi.stubGlobal("fetch", vi.fn(async () => {
       vi.setSystemTime(new Date("2026-07-16T00:00:01.000Z"));
-      return Response.json({ content: [{ type: "text", text: JSON.stringify(FALLBACK_LICK) }] });
+      return Response.json({ choices: [{ message: { content: JSON.stringify(FALLBACK_LICK) } }] });
     }));
     const response = await onRequestGet({
-      env: { ANTHROPIC_API_KEY: "test", LICK_STORE: store },
+      env: { OPENROUTER_API_KEY: "test", LICK_STORE: store },
     } as Parameters<typeof onRequestGet>[0]);
     expect(await response.json()).toMatchObject({ id: "2026-07-15" });
     expect(response.headers.get("Cache-Control")).toBe("no-store");
@@ -163,11 +163,11 @@ describe("GET /api/daily", () => {
     const store = new MemoryKV();
     await store.put("daily:latest", JSON.stringify({ ...FALLBACK_LICK, id: "2026-07-16" }));
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
-      content: [{ type: "text", text: JSON.stringify(FALLBACK_LICK) }],
+      choices: [{ message: { content: JSON.stringify(FALLBACK_LICK) } }],
     })));
     const pending: Promise<unknown>[] = [];
     const response = await onRequestGet({
-      env: { ANTHROPIC_API_KEY: "test", LICK_STORE: store },
+      env: { OPENROUTER_API_KEY: "test", LICK_STORE: store },
       waitUntil: (promise: Promise<unknown>) => pending.push(promise),
     } as Parameters<typeof onRequestGet>[0]);
     expect(await response.json()).toMatchObject({ id: "2026-07-15" });
@@ -178,11 +178,11 @@ describe("GET /api/daily", () => {
   it("coalesces concurrent cold starts through the coordinator", async () => {
     const store = new MemoryKV();
     const fetchMock = vi.fn(async () => Response.json({
-      content: [{ type: "text", text: JSON.stringify(FALLBACK_LICK) }],
+      choices: [{ message: { content: JSON.stringify(FALLBACK_LICK) } }],
     }));
     vi.stubGlobal("fetch", fetchMock);
     const context = {
-      env: { ANTHROPIC_API_KEY: "test", LICK_STORE: store, LICK_COORDINATOR: new RefreshCoordinator() },
+      env: { OPENROUTER_API_KEY: "test", LICK_STORE: store, LICK_COORDINATOR: new RefreshCoordinator() },
     } as Parameters<typeof onRequestGet>[0];
     const responses = await Promise.all([onRequestGet(context), onRequestGet(context)]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -203,12 +203,12 @@ describe("GET /api/daily", () => {
     const fetchMock = vi.fn()
       .mockImplementationOnce(async () => {
         vi.advanceTimersByTime(60_001); // Cooldown starts after a slow generation fails.
-        return Response.json({ content: [{ type: "text", text: JSON.stringify(invalid) }] });
+        return Response.json({ choices: [{ message: { content: JSON.stringify(invalid) } }] });
       })
-      .mockImplementation(async () => Response.json({ content: [{ type: "text", text: JSON.stringify(invalid) }] }));
+      .mockImplementation(async () => Response.json({ choices: [{ message: { content: JSON.stringify(invalid) } }] }));
     vi.stubGlobal("fetch", fetchMock);
     const pending: Promise<unknown>[] = [];
-    const context = { env: { ANTHROPIC_API_KEY: "test", LICK_STORE: store, ...(coordinated ? { LICK_COORDINATOR: new RefreshCoordinator() } : {}) }, waitUntil: (p: Promise<unknown>) => pending.push(p) } as Parameters<typeof onRequestGet>[0];
+    const context = { env: { OPENROUTER_API_KEY: "test", LICK_STORE: store, ...(coordinated ? { LICK_COORDINATOR: new RefreshCoordinator() } : {}) }, waitUntil: (p: Promise<unknown>) => pending.push(p) } as Parameters<typeof onRequestGet>[0];
     for (let i = 0; i < 5; i++) {
       const response = await onRequestGet(context);
       await Promise.all(pending.splice(0));
@@ -223,7 +223,7 @@ describe("GET /api/daily", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await store.put("daily:2026-07-15", JSON.stringify(invalid));
     vi.advanceTimersByTime(300_001);
-    fetchMock.mockImplementation(async () => Response.json({ content: [{ type: "text", text: JSON.stringify(FALLBACK_LICK) }] }));
+    fetchMock.mockImplementation(async () => Response.json({ choices: [{ message: { content: JSON.stringify(FALLBACK_LICK) } }] }));
     await onRequestGet(context);
     await Promise.all(pending.splice(0));
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -233,8 +233,8 @@ describe("GET /api/daily", () => {
   });
 
   it("returns the uncached fallback if writing a failure cooldown also fails", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ content: [{ type: "text", text: JSON.stringify({ ...FALLBACK_LICK, notes: FALLBACK_LICK.notes.slice(1) }) }] })));
-    const response = await onRequestGet({ env: { ANTHROPIC_API_KEY: "test", LICK_STORE: { get: async () => null, put: async () => { throw new Error("KV unavailable"); } } } } as Parameters<typeof onRequestGet>[0]);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ choices: [{ message: { content: JSON.stringify({ ...FALLBACK_LICK, notes: FALLBACK_LICK.notes.slice(1) }) } }] })));
+    const response = await onRequestGet({ env: { OPENROUTER_API_KEY: "test", LICK_STORE: { get: async () => null, put: async () => { throw new Error("KV unavailable"); } } } } as Parameters<typeof onRequestGet>[0]);
     expect(await response.json()).toEqual(FALLBACK_LICK);
     expect(response.headers.get("X-Lick-Cache")).toBe("fallback");
     expect(response.headers.get("Cache-Control")).toBe("no-store");
@@ -248,9 +248,9 @@ describe("GET /api/daily", () => {
     const store = new MemoryKV();
     await store.put("daily:2026-07-15", cached);
     await store.put("daily:latest", cached);
-    const fetchMock = vi.fn(async () => Response.json({ content: [{ type: "text", text: JSON.stringify(FALLBACK_LICK) }] }));
+    const fetchMock = vi.fn(async () => Response.json({ choices: [{ message: { content: JSON.stringify(FALLBACK_LICK) } }] }));
     vi.stubGlobal("fetch", fetchMock);
-    const response = await onRequestGet({ env: { ANTHROPIC_API_KEY: "test", LICK_STORE: store } } as Parameters<typeof onRequestGet>[0]);
+    const response = await onRequestGet({ env: { OPENROUTER_API_KEY: "test", LICK_STORE: store } } as Parameters<typeof onRequestGet>[0]);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ...FALLBACK_LICK, id: "2026-07-15" });
     expect(JSON.parse((await store.get("daily:2026-07-15"))!)).toMatchObject({ id: "2026-07-15" });

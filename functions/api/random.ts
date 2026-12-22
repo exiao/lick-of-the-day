@@ -2,12 +2,12 @@ import { buildLickPrompt } from "../_shared/prompt";
 import { validateNotes } from "../_shared/parse";
 import { parseLickJSON } from "../_shared/lick-json";
 import { checkLick, describeIssues } from "../_shared/validate";
-import { LICK_MODEL, LICK_MAX_TOKENS, LICK_THINKING } from "../_shared/lick-config";
-import { SSE_HEADERS, sseData, sseDone, sseError, AnthropicSSEParser } from "../_shared/sse";
+import { requestLick, readLickStream } from "../_shared/openrouter";
+import { SSE_HEADERS, sseData, sseDone, sseError } from "../_shared/sse";
 import type { CoordinatorNamespace } from "../_shared/coordinator";
 
 interface Env {
-  ANTHROPIC_API_KEY: string;
+  OPENROUTER_API_KEY: string;
   LICK_STORE: KVNamespace;
   LICK_COORDINATOR?: CoordinatorNamespace;
 }
@@ -56,51 +56,29 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   }
 
   const requestedBars = bars;
-  const { system, user } = buildLickPrompt(genre as "jazz" | "blues" | "funk" | "rnb" | "bossa", requestedBars);
+  const prompt = buildLickPrompt(genre as "jazz" | "blues" | "funk" | "rnb" | "bossa", requestedBars);
 
   // Abort the upstream request if the client disconnects.
   const abort = new AbortController();
 
   let upstream: Response;
   try {
-    upstream = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      signal: abort.signal,
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": context.env.ANTHROPIC_API_KEY,
-        "anthropic-version": "2023-06-01",
-        "anthropic-beta": "prompt-caching-2024-07-31",
-      },
-      body: JSON.stringify({
-        model: LICK_MODEL,
-        max_tokens: LICK_MAX_TOKENS,
-        thinking: LICK_THINKING,
-        stream: true,
-        system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
-        messages: [{ role: "user", content: user }],
-      }),
-    });
+    upstream = await requestLick(context.env.OPENROUTER_API_KEY, prompt, true, abort.signal);
   } catch (err) {
     // Network failure before any streaming — return a real error status, the
     // same shape the non-streaming handler used to. (Parity with Vercel, which
     // also returns a 502 status when nothing has streamed yet.)
-    console.error("Anthropic fetch failed:", err);
+    console.error("OpenRouter fetch failed:", err);
     return Response.json({ error: "Failed to generate lick" }, { status: 502 });
   }
 
   // Upstream errors before streaming also return a real status, not an SSE 200.
   if (!upstream.ok || !upstream.body) {
-    const detail = upstream.body ? await upstream.text() : "no response body";
-    console.error("Anthropic API error:", upstream.status, detail);
-    return Response.json({ error: "Anthropic API error", status: upstream.status }, { status: 502 });
+    abort.abort();
+    return Response.json({ error: "OpenRouter API error", status: upstream.status }, { status: 502 });
   }
 
   const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
-  const parser = new AnthropicSSEParser();
-  let assembled = "";
-  let completed = false;
   const reader = upstream.body.getReader();
   let closed = false;
 
@@ -110,21 +88,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         if (!closed) controller.enqueue(encoder.encode(s));
       };
       try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          for (const line of parser.push(decoder.decode(value, { stream: true }))) {
-            const event = JSON.parse(line) as { type?: string; delta?: { type?: string; text?: unknown } };
-            if (event.type === "error") throw new Error("Anthropic stream returned an error");
-            if (event.type === "message_stop") completed = true;
-            const delta = event.type === "content_block_delta" && event.delta?.type === "text_delta" ? event.delta.text : null;
-            if (typeof delta === "string" && delta) {
-              assembled += delta;
-              safeEnqueue(sseData(delta));
-            }
-          }
-        }
-        if (!completed) throw new Error("Anthropic stream ended before message_stop");
+        const assembled = await readLickStream(reader, (delta) => safeEnqueue(sseData(delta)));
         // Validate the assembled JSON before declaring success.
         const parsed = parseLickJSON(assembled, requestedBars);
         const issues = checkLick(parsed, requestedBars);
@@ -138,6 +102,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
         console.error("Stream failed:", err);
         safeEnqueue(sseError("Failed to generate lick"));
       } finally {
+        abort.abort();
         reader.releaseLock();
         if (!closed) controller.close();
       }

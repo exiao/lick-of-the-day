@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseLickJSON, replyText } from "./lick-json";
+import { parseLickJSON } from "./lick-json";
 import { checkLick } from "./validate";
 import { FALLBACK_LICK } from "./fallback";
 import { SOUL_LICKS } from "../../src/utils/soul-licks";
@@ -38,12 +38,5 @@ describe("parseLickJSON", () => {
     const bad = { ...FALLBACK_LICK, notes: [{ pitch: "H9", duration: "4n" }] };
     expect(parseLickJSON(JSON.stringify(bad), 4).abc).toBe(FALLBACK_LICK.abc);
     expect(() => parseLickJSON("[]", 4)).toThrow();
-  });
-});
-
-describe("replyText", () => {
-  it("reads the text block that follows a thinking block", () => {
-    expect(replyText([{ type: "thinking" }, { type: "text", text: "{}" }])).toBe("{}");
-    expect(replyText([{ type: "thinking" }])).toBe("");
   });
 });

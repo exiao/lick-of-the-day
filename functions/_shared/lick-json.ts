@@ -2,11 +2,6 @@ import { notesToAbc } from "../../src/sequencer/grid";
 import { extractJSON } from "./parse";
 import { checkLick } from "./validate";
 
-/** The answer in a Messages API reply: its text block (a thinking block comes first). */
-export function replyText(content: { type: string; text?: string }[]): string {
-  return content.find((block) => block.type === "text")?.text ?? "";
-}
-
 /** A lick as the model wrote it: nothing here is trusted until checkLick has passed it. */
 export type GeneratedLick = Record<string, unknown> & { notes: { pitch: string; duration: string }[] };
 
