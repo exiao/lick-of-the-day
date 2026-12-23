@@ -5,7 +5,8 @@ compatibility_flags = ["fetch_redirect_error"]
 
 # Secrets (set via `wrangler secret put <NAME>`, do not commit):
 #   CRON_TRIGGER_TOKEN optional bearer token for manual POST /trigger; disabled if unset
-#   OPENROUTER_API_KEY  Ember 1.1 for scheduled and manual daily generation
+#   LICK_PROXY_KEY      Claude Opus 5.6 via the proxy
+#   OPENROUTER_API_KEY  Ember 1.1 fallback
 
 [triggers]
 crons = ["45 23 * * *"]  # 15 minutes before midnight UTC, for tomorrow's lick

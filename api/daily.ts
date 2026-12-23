@@ -2,7 +2,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 import type { Genre, Lick } from "../src/types/lick";
 import { FALLBACK_LICK } from "../functions/_shared/fallback";
 import { checkLick, describeIssues } from "../functions/_shared/validate";
-import { generateDaily } from "../functions/_shared/openrouter";
+import { generateDaily } from "../functions/_shared/generation";
 
 const GENRES: Genre[] = ["jazz", "blues", "funk", "rnb", "bossa"];
 
@@ -44,7 +44,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const genre = GENRES[getDayOfYear() % GENRES.length];
 
   try {
-    const parsed = await generateDaily(process.env.OPENROUTER_API_KEY, genre);
+    const parsed = await generateDaily({ LICK_PROXY_KEY: process.env.LICK_PROXY_KEY, OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY }, genre);
     const issues = checkLick(parsed, 4);
     if (issues.fatal.length > 0 || issues.strict.length > 0) throw new Error(`Generated lick is unusable: ${describeIssues(issues)}`);
     const lick = { ...parsed, id: dayKey } as unknown as Lick;
